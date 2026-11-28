@@ -198,6 +198,8 @@ def get_test_actor_config(model_name) -> SkyRLTrainConfig:
         or ("kimi-k2.5" in model_name.lower())
         or ("qwen3.8-flash-next" in model_name.lower())
         or ("kimi-k3" in model_name.lower())
+        # Moonlight-16B's optimizer state does not fit next to vLLM on 4xH100; its nightly RoPE row only needs forward
+        # + weight sync.
         or ("moonlight" in model_name.lower())
     )
     if is_large_moe:
@@ -442,9 +444,7 @@ async def construct_training_input_from_generator_output(generator_output, token
 @pytest.mark.parametrize(
     "tp,pp,cp,ep,etp,inference_tp,num_gpus,model_name,vllm_threshold,megatron_threshold,fp8_mode,max_generate_length",
     [
-        pytest.param(
-            2, 1, 1, 2, 1, 2, 4, "eatang/qwen3-moe-tiny-random", 1e-1, 2e-1, None, None, id="qwen3-moe_tp2_ep2"
-        ),
+        # The TP=2/EP=2 tiny Qwen3-MoE row runs with a RoPE override in test_logprobs_matching_roundtrip_with_rope_override.
         pytest.param(
             1,
             2,
@@ -1279,13 +1279,28 @@ async def test_logprobs_matching_roundtrip(
 
 
 # Every override moves rope_theta to 1e4 (from Qwen's 1e6 and Moonlight's 5e4), so a trainer that ignores it misses
-# the bound by far; the YaRN rows add a x4 context extension on top.
+# the bound by far; the YaRN overrides add a x4 context extension on top.
 _THETA_1E4 = {"rope_type": "default", "rope_theta": 10000.0}
 _YARN_X4_32K = {"rope_type": "yarn", "factor": 4.0, "original_max_position_embeddings": 32768, "rope_theta": 10000.0}
 
 
 @pytest.mark.asyncio
 @pytest.mark.megatron_models
+async def test_logprobs_matching_roundtrip_with_rope_override(tmp_path):
+    """The same RoPE override on vLLM and on the Megatron trainer gives matching logprobs (#2753).
+
+    The tiny Qwen3-MoE row of ``test_logprobs_matching_roundtrip`` (TP=2, EP=2) with a RoPE override on both sides:
+    rope_theta moved from 1e6 to 1e4 and YaRN x4, so a trainer that ignores it misses the bound by far. It backs the
+    Qwen3-MoE entry of ``model_bridges._VERIFIED_ROPE_OVERRIDES``; the other entries run nightly, below.
+    """
+    await test_logprobs_matching_roundtrip(
+        2, 1, 1, 2, 1, 2, 4, "eatang/qwen3-moe-tiny-random", 1e-1, 2e-1, None, None, tmp_path,
+        rope_parameters=_YARN_X4_32K,
+    )  # fmt: skip
+
+
+@pytest.mark.asyncio
+@pytest.mark.megatron_models_nightly
 @pytest.mark.parametrize(
     "tp,ep,etp,num_gpus,model_name,megatron_threshold,rope_parameters",
     [
@@ -1293,7 +1308,6 @@ _YARN_X4_32K = {"rope_type": "yarn", "factor": 4.0, "original_max_position_embed
         pytest.param(2, 1, None, 2, "Qwen/Qwen3-0.6B", 5e-2, _YARN_X4_32K, id="qwen3-yarn"),
         pytest.param(2, 1, None, 2, "Qwen/Qwen2.5-0.5B-Instruct", 5e-2, _THETA_1E4, id="qwen2-theta"),
         pytest.param(2, 1, None, 2, "Qwen/Qwen2.5-0.5B-Instruct", 5e-2, _YARN_X4_32K, id="qwen2-yarn"),
-        pytest.param(2, 2, 1, 4, "eatang/qwen3-moe-tiny-random", 2e-1, _YARN_X4_32K, id="qwen3-moe-yarn"),
         pytest.param(
             4, 4, 1, 4, "moonshotai/Moonlight-16B-A3B-Instruct", 5e-2,
             {"rope_type": "yarn", "factor": 4.0, "original_max_position_embeddings": 8192, "rope_theta": 10000.0},
@@ -1301,13 +1315,13 @@ _YARN_X4_32K = {"rope_type": "yarn", "factor": 4.0, "original_max_position_embed
         ),
     ],
 )  # fmt: skip
-async def test_logprobs_matching_roundtrip_with_rope_override(
+async def test_logprobs_matching_roundtrip_with_rope_override_nightly(
     tmp_path, tp, ep, etp, num_gpus, model_name, megatron_threshold, rope_parameters
 ):
-    """The same RoPE override on vLLM and on the Megatron trainer gives matching logprobs (#2753).
+    """Nightly: one row per remaining (Megatron-Bridge bridge, rope_type) pair in ``_VERIFIED_ROPE_OVERRIDES``.
 
-    One row per (Megatron-Bridge bridge, rope_type) pair in ``model_bridges._VERIFIED_ROPE_OVERRIDES``; a pair is
-    added there only with a row here. Real weights are held to the real-weights bound (5e-2).
+    Real weights are held to the real-weights bound (5e-2). Runs in ``gpu_skyrl_megatron_models_nightly.yaml``, not in
+    push/label CI.
     """
     await test_logprobs_matching_roundtrip(
         tp, 1, 1, ep, etp, tp, num_gpus, model_name, 1e-1, megatron_threshold, None, None, tmp_path,

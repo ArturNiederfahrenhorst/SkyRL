@@ -24,6 +24,7 @@ from transformers import (  # noqa: E402
     GptOssConfig,
     LlamaConfig,
     Qwen2Config,
+    Qwen3MoeConfig,
 )
 
 from skyrl.backends.skyrl_train.workers.megatron.model_bridges import (  # noqa: E402
@@ -63,6 +64,14 @@ def _qwen2():
 
 def _llama():
     return LlamaConfig(num_attention_heads=4, num_key_value_heads=2, architectures=["LlamaForCausalLM"], **_TINY)
+
+
+def _qwen3_moe():
+    return Qwen3MoeConfig(
+        num_attention_heads=4, num_key_value_heads=2, head_dim=16, num_experts=4, num_experts_per_tok=2,
+        moe_intermediate_size=32, decoder_sparse_step=1, max_window_layers=2,
+        architectures=["Qwen3MoeForCausalLM"], **_TINY,
+    )  # fmt: skip
 
 
 def _deepseek_v3():
@@ -191,7 +200,7 @@ def test_rope_override_reaches_the_provider_or_raises(tmp_path, make_config, ove
 
 @pytest.mark.parametrize(
     "make_config, override, warns",
-    [pytest.param(_qwen2, YARN, False, id="verified"), pytest.param(_llama, LINEAR, True, id="unverified")],
+    [pytest.param(_qwen3_moe, YARN, False, id="verified"), pytest.param(_llama, LINEAR, True, id="unverified")],
 )
 def test_rope_override_without_a_parity_result_warns(tmp_path, make_config, override, warns):
     bridge = _bridge(make_config(), tmp_path)

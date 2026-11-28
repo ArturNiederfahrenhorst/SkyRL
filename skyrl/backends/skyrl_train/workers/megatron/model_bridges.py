@@ -303,12 +303,13 @@ _REQUIRED_ROPE_KEYS = {
 # applied, in test_megatron_models.py::test_logprobs_matching_roundtrip_with_rope_override. The check below sees only
 # the provider fields, not what Megatron Core computes from them, so every other pair is applied with a warning.
 _VERIFIED_ROPE_OVERRIDES = {
+    ("Qwen3MoEBridge", "yarn"),  # CI: test_logprobs_matching_roundtrip_with_rope_override
+    # Nightly: test_logprobs_matching_roundtrip_with_rope_override_nightly[<row>]
     ("Qwen2Bridge", "default"),  # [qwen2-theta]
     ("Qwen2Bridge", "yarn"),  # [qwen2-yarn]
     ("Qwen3Bridge", "default"),  # [qwen3-theta]
     ("Qwen3Bridge", "yarn"),  # [qwen3-yarn]
-    ("Qwen3MoEBridge", "yarn"),  # [qwen3-moe-yarn]
-    ("DeepSeekV3Bridge", "yarn"),  # [moonlight-mla-yarn], MLA
+    ("DeepSeekV3Bridge", "yarn"),  # [moonlight-mla-yarn], MLA, 4xH100
 }
 
 
