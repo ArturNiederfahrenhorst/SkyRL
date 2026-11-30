@@ -26,7 +26,11 @@
 #                              gap on a model that solves almost nothing
 #   EVAL_TRIALS                TB-Lite trials per task (default 1; Tmax uses 3); 0 turns eval off
 #   EVAL_INTERVAL              steps between TB-Lite evals (default STEPS: before the first step and after the last)
-#   EVAL_DATA                  the eval tasks' directory (default DATA_ROOT/tblite), e.g. a few of them for a smoke run
+#   EVAL_SET=tblite|tb2        TB-Lite (100 tasks, Tmax's checkpoint selection) or Terminal-Bench 2.0 (89 tasks, the
+#                              paper's benchmark; tasks allow up to 3600 s) (default tblite)
+#   EVAL_DATA                  the eval tasks' directory (default DATA_ROOT/EVAL_SET), e.g. a few of them for a smoke run
+#   EXPORT_INTERVAL            steps between merged Hugging Face exports under RUN_DIR/exports, for evaluating a
+#                              checkpoint outside the run (default STEPS: once, after the last step); -1 exports none
 #   CKPT_INTERVAL, MAX_CKPTS   steps between checkpoints and how many to keep (default 8, 2); -1 saves none
 #   RUN_NAME                   the run's name and directory (default tmax-<random>); the same name again resumes it
 #   OUTPUT_ROOT                where run directories go (default /mnt/cluster_storage/tmax/runs when it exists,
@@ -98,7 +102,9 @@ AUTO_SNAPSHOT="${AUTO_SNAPSHOT:-0}"
 ENGINE_INIT_KWARGS="${ENGINE_INIT_KWARGS:-}"
 SKYCAP_SERVERS="${SKYCAP_SERVERS:-1}"
 DATA_ROOT="${DATA_ROOT:-$HOME/data/tmax}"
-EVAL_DATA="${EVAL_DATA:-$DATA_ROOT/tblite}"
+EVAL_SET="${EVAL_SET:-tblite}"
+EVAL_DATA="${EVAL_DATA:-$DATA_ROOT/$EVAL_SET}"
+EXPORT_INTERVAL="${EXPORT_INTERVAL:-$STEPS}"
 # Tmax's harness, at the commit this recipe was validated with. Harbor is pinned to SkyRL's lock in the same
 # overlay: tmax asks for an unpinned `harbor`, which would otherwise shadow SkyRL's. LiteLLM is newer than SkyRL's
 # lock (1.102.1), whose hosted_vllm provider drops `reasoning_content` from every assistant turn it sends back: a
@@ -223,7 +229,7 @@ uv run --isolated --extra megatron --extra harbor --extra skycap "${TMAX_WITH[@]
   trainer.log_path="$RUN_DIR/logs" \
   trainer.ckpt_interval="$CKPT_INTERVAL" \
   trainer.max_ckpts_to_keep="$MAX_CKPTS" \
-  trainer.hf_save_interval=-1 \
+  trainer.hf_save_interval="$EXPORT_INTERVAL" \
   trainer.resume_mode=latest \
   harbor_trial_config.trials_dir="$RUN_DIR/trials" \
   harbor_trial_config.agent.name=null \

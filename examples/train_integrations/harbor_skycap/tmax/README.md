@@ -23,6 +23,11 @@ sync, both of which only the Megatron backend has.
   Training draws from all of it, as Tmax does.
 - `tblite/`: [OpenThoughts-TBLite](https://github.com/open-thoughts/OpenThoughts-TBLite)'s 100 tasks
   (`openthoughts-tblite@2.0` in Harbor's registry), the set Tmax picks checkpoints on.
+- `tb2/`: Terminal-Bench 2.0's 89 tasks (`terminal-bench@2.0`), the benchmark the Tmax paper reports. `EVAL_SET=tb2`
+  evaluates on it; its tasks allow up to 3600 s each, so a pass takes hours of sandbox time.
+
+By default the run also writes a merged Hugging Face export after its last step (`EXPORT_INTERVAL`), so a checkpoint
+can be evaluated outside the run, e.g. with Tmax's protocol (3 trials per task).
 
 Every Tmax task ships an `environment/docker-compose.yaml` that only pins the platform, which its Dockerfile
 already does. Harbor's Daytona environment runs any task with a compose file in compose mode, a Docker-in-Docker

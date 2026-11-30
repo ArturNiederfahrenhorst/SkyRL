@@ -1,11 +1,13 @@
-"""Tmax's training tasks and TB-Lite's eval tasks as Harbor task directories for Daytona.
+"""Tmax's training tasks and its two eval sets as Harbor task directories for Daytona.
 
-Writes two roots under ``--output-dir``:
+Writes three roots under ``--output-dir``:
 
 - ``tmax/``: the 13,565 tasks of Tmax v1.1 (Ivison et al., arXiv 2606.23321), from the Harbor export
   ``TMaxxx/tmax-13k-v1.1-harbor`` at a pinned revision, checked against the export's own sha256.
 - ``tblite/``: the 100 tasks of OpenThoughts-TBLite (``openthoughts-tblite@2.0`` in Harbor's registry), which
   Tmax selects checkpoints on.
+- ``tb2/``: the 89 tasks of Terminal-Bench 2.0 (``terminal-bench@2.0`` in Harbor's registry), which the Tmax paper
+  reports on.
 
 Every Tmax task ships an ``environment/docker-compose.yaml`` whose only content pins the main service's
 platform, which its Dockerfile already pins. Harbor's Daytona environment runs any task with a compose file in
@@ -36,6 +38,8 @@ TMAX_REPO = "TMaxxx/tmax-13k-v1.1-harbor"
 TMAX_REVISION = "5305c26042bf4c312fe24cb1b6e3191a0057040a"
 TBLITE_REPO = "open-thoughts/OpenThoughts-TBLite"
 TBLITE_COMMIT = "f075e463472c7790b85793b392dff1fff20cc0e3"
+TB2_REPO = "laude-institute/terminal-bench-2"
+TB2_COMMIT = "69671fbaac6d67a7ef0dfec016cc38a64ef7a77c"
 PREPARED = ".prepared"
 
 
@@ -106,13 +110,18 @@ def fetch_tmax(scratch: Path) -> Path:
     return scratch
 
 
-def fetch_tblite(scratch: Path) -> Path:
-    url = f"https://codeload.github.com/{TBLITE_REPO}/tar.gz/{TBLITE_COMMIT}"
-    with urllib.request.urlopen(url, timeout=300) as response:  # noqa: S310 - GitHub
-        data = response.read()
-    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as bundle:
-        bundle.extractall(scratch, filter="data")
-    return scratch
+def github_fetcher(repo: str, commit: str) -> Callable[[Path], Path]:
+    """A fetch for ``prepare`` that extracts ``repo`` at ``commit`` from GitHub's tarball."""
+
+    def fetch(scratch: Path) -> Path:
+        url = f"https://codeload.github.com/{repo}/tar.gz/{commit}"
+        with urllib.request.urlopen(url, timeout=300) as response:  # noqa: S310 - GitHub
+            data = response.read()
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as bundle:
+            bundle.extractall(scratch, filter="data")
+        return scratch
+
+    return fetch
 
 
 def prepare(output: Path, source: str, fetch: Callable[[Path], Path]) -> None:
@@ -143,7 +152,8 @@ def main() -> None:
     args = parser.parse_args()
     root = args.output_dir.expanduser()
     prepare(root / "tmax", f"hf://datasets/{TMAX_REPO}@{TMAX_REVISION}", fetch_tmax)
-    prepare(root / "tblite", f"github://{TBLITE_REPO}@{TBLITE_COMMIT}", fetch_tblite)
+    for name, repo, commit in [("tblite", TBLITE_REPO, TBLITE_COMMIT), ("tb2", TB2_REPO, TB2_COMMIT)]:
+        prepare(root / name, f"github://{repo}@{commit}", github_fetcher(repo, commit))
 
 
 if __name__ == "__main__":
