@@ -243,7 +243,6 @@ The Harbor config template (`harbor_trial_config/default.yaml`) maps directly to
 ```yaml
 agent:
   name: terminus-2                    # Which Harbor agent to use
-  override_timeout_sec: 1200          # Time (seconds) given for a single Trial to run
   kwargs:
     max_turns: 32                     # Max agent iterations per trial
     collect_rollout_details: true     # Required for SkyRL to extract training data
@@ -281,14 +280,40 @@ agent:
 ```yaml
 environment:
   type: daytona                       # Sandbox provider
-  override_cpus: 1
-  override_memory_mb: 1024
   kwargs:
     auto_stop_interval_mins: 30       # Daytona-specific: minutes of inactivity before sandbox auto-stops
     # sandbox_timeout_secs: 1800      # Modal-specific: sandbox timeout
 
 verifier:
   disable: false                      # Set to true to skip verification (debugging)
+```
+
+### Task Resources and Timeouts
+
+Each Harbor task sets its own sandbox size and agent time limit in its `task.toml`. The config template sets none of the overrides below, so each task runs with its own values; a task that sets no resources gets the sandbox provider's default size.
+
+Setting an override replaces the task's value for **every** task of the run, in training and in evaluation:
+
+| Override | Replaces in `task.toml` |
+|---|---|
+| `agent.override_timeout_sec` | `[agent] timeout_sec`, the agent's time limit. A trial that exceeds it raises `AgentTimeoutError` |
+| `environment.override_cpus` | `[environment] cpus` |
+| `environment.override_memory_mb` | `[environment] memory_mb` |
+| `environment.override_storage_mb` | `[environment] storage_mb` |
+
+Pass them in the launch script, as the CodeContests scripts do:
+
+```bash
+harbor_trial_config.agent.override_timeout_sec=1200 \
+harbor_trial_config.environment.override_cpus=1 \
+harbor_trial_config.environment.override_memory_mb=1024 \
+harbor_trial_config.environment.override_storage_mb=1024
+```
+
+A run logs the overrides it uses when it starts:
+
+```
+Harbor trial overrides, used for every task in place of the task's own value: {'agent.override_timeout_sec': 1200, 'environment.override_cpus': 1, 'environment.override_memory_mb': 1024, 'environment.override_storage_mb': 1024}
 ```
 
 ### LLM Request Settings
