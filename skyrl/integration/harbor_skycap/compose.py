@@ -150,18 +150,11 @@ def compose(
     still carries (empty) support rows, as every other batch will. ``routed_experts`` says the same
     of routes (R3); every trained row must then have them. ``include_images`` adds each row's vision features.
     """
-    trials = [(o.trajectory_id.instance_id, o.stop_reason) for o in outcomes]
-    if mask_groups:
-        masked, masking_counts = mask_failed_trials(trials, timeout_mask_instance_fraction)
-    else:
-        masked = [stop_reason in ("agent_timeout", "error") for _, stop_reason in trials]
-        masking_counts = {
-            "num_timeout_trajectories": sum(stop_reason == "agent_timeout" for _, stop_reason in trials),
-            "num_error_trajectories": sum(stop_reason == "error" for _, stop_reason in trials),
-            "num_masked_instances": 0,
-            "num_instance_with_timeouts_unmasked": 0,
-            "num_traj_masked_individually": sum(masked),
-        }
+    masked, masking_counts = mask_failed_trials(
+        [(o.trajectory_id.instance_id, o.stop_reason) for o in outcomes],
+        timeout_mask_instance_fraction,
+        mask_groups=mask_groups,
+    )
 
     groups: List[List[_Row]] = []
     trained: List[TrialOutcome] = []

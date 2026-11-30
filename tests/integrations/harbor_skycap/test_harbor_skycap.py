@@ -447,18 +447,23 @@ def _outcome(instance: str, repetition: int, reward: float = 0.0, stop_reason: s
 
 
 @pytest.mark.parametrize(
-    "mask_groups, rewards, stop_reasons",
+    "mask_groups, rewards, stop_reasons, masked_instances, timeouts_alone",
     [
-        (True, [0.0] * 6, ["error"] * 6),
+        # "a" has 1 timeout of 4, at the 0.25 share; "b" has an error: both groups are masked.
+        (True, [0.0] * 6, ["error"] * 6, 2, 0),
         (
             False,
             [1.0, 1.0, 0.0, 0.0, 0.0, 1.0],
             ["complete", "complete", "agent_timeout", "complete", "error", "complete"],
+            0,
+            1,
         ),
     ],
     ids=["training-masks-the-group", "eval-scores-each-trial"],
 )
-def test_a_failed_trial_masks_its_group_in_training_and_only_itself_in_eval(mask_groups, rewards, stop_reasons) -> None:
+def test_a_failed_trial_masks_its_group_in_training_and_only_itself_in_eval(
+    mask_groups, rewards, stop_reasons, masked_instances, timeouts_alone
+) -> None:
     outcomes = [
         _outcome("a", 0, 1.0),
         _outcome("a", 1, 1.0),
@@ -472,6 +477,10 @@ def test_a_failed_trial_masks_its_group_in_training_and_only_itself_in_eval(mask
     validate_generator_output(6, out, step_wise=True)
     assert out["rewards"] == rewards
     assert out["stop_reasons"] == stop_reasons
+    metrics = out["rollout_metrics"]
+    assert metrics["generate/skycap/num_masked_instances"] == masked_instances
+    assert metrics["generate/skycap/num_instance_with_timeouts_unmasked"] == timeouts_alone
+    assert metrics["generate/skycap/num_traj_masked_individually"] == timeouts_alone
 
 
 @pytest.mark.asyncio
