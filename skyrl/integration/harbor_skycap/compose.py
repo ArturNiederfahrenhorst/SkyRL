@@ -143,8 +143,8 @@ def compose(
 ) -> GeneratorOutput:
     """``top_k`` bounds sampler-support rows, as SkyRL's own capture does.
 
-    ``mask_groups`` applies ``harbor/masking.py``'s rule, so GRPO never computes a baseline from a group with
-    holes in it; eval turns it off and scores each failed trial 0 alone.
+    ``mask_groups`` applies ``harbor/masking.py``'s rule (the module docstring above); eval turns it off and
+    scores each failed trial 0 alone.
     ``timeout_mask_instance_fraction`` is ``generator.timeout_mask_instance_fraction``.
     ``sample_support`` says the engine returns sampler support, so a batch with nothing to train
     still carries (empty) support rows, as every other batch will. ``routed_experts`` says the same
