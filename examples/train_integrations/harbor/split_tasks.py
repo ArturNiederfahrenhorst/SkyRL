@@ -84,7 +84,9 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     parser.add_argument("--tasks", default="", help="comma-separated training task names")
     args = parser.parse_args(argv)
 
-    names = [entry.name for entry in args.tasks_dir.iterdir() if entry.is_dir()]
+    # A task is a directory with an instruction.md, as HarborTaskDataset loads it: a cache or a half-extracted
+    # task directory is not one.
+    names = [entry.name for entry in args.tasks_dir.iterdir() if (entry / "instruction.md").is_file()]
     train_names = [name for name in args.tasks.split(",") if name] or None
     train, held_out = split(names, num_eval=args.eval, num_train=args.train, seed=args.seed, train_names=train_names)
     saved = [args.run_dir / "train_tasks.txt", args.run_dir / "eval_tasks.txt"]

@@ -9,6 +9,12 @@ pytestmark = pytest.mark.integrations
 NAMES = [f"task-{i:03d}" for i in range(100)]
 
 
+def _make_tasks(tasks_dir) -> None:
+    for name in NAMES:
+        (tasks_dir / name).mkdir(parents=True, exist_ok=True)
+        (tasks_dir / name / "instruction.md").write_text(name)
+
+
 def test_the_held_out_tasks_stay_the_same_whatever_the_run_trains_on() -> None:
     small_train, held_out = split(NAMES, num_eval=10, num_train=20, seed=0)
     large_train, same_held_out = split(list(reversed(NAMES)), num_eval=10, num_train=80, seed=0)
@@ -45,8 +51,7 @@ def test_named_training_tasks_may_not_be_held_out() -> None:
 
 def test_a_run_directory_holding_anything_but_task_symlinks_is_refused_and_left_alone(tmp_path) -> None:
     tasks_dir = tmp_path / "CodeContests"
-    for name in NAMES:
-        (tasks_dir / name).mkdir(parents=True)
+    _make_tasks(tasks_dir)
     stray = tmp_path / "run" / "tasks" / "my-notes"
     stray.mkdir(parents=True)
 
@@ -57,8 +62,7 @@ def test_a_run_directory_holding_anything_but_task_symlinks_is_refused_and_left_
 
 def test_relative_paths_make_links_that_resolve(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
-    for name in NAMES:
-        (tmp_path / "data" / "CodeContests" / name).mkdir(parents=True)
+    _make_tasks(tmp_path / "data" / "CodeContests")
 
     main(["--tasks-dir", "data/CodeContests", "--run-dir", "runs/test", "--eval", "5", "--train", "8"])
     links = [*(tmp_path / "runs/test/tasks").iterdir(), *(tmp_path / "runs/test/eval_tasks").iterdir()]
@@ -67,8 +71,7 @@ def test_relative_paths_make_links_that_resolve(tmp_path, monkeypatch) -> None:
 
 def _launch_args(tmp_path):
     tasks_dir = tmp_path / "CodeContests"
-    for name in NAMES:
-        (tasks_dir / name).mkdir(parents=True, exist_ok=True)
+    _make_tasks(tasks_dir)
     return tasks_dir, tmp_path / "run", ["--tasks-dir", str(tasks_dir), "--run-dir", str(tmp_path / "run")]
 
 
@@ -95,3 +98,14 @@ def test_a_relaunch_with_a_different_split_is_refused(tmp_path, change) -> None:
     with pytest.raises(ValueError, match="already holds a different split"):
         main([*args, "--eval", "5", "--train", "8", *change])
     assert (run_dir / "train_tasks.txt").read_text() == saved
+
+
+def test_only_directories_with_an_instruction_count_as_tasks(tmp_path) -> None:
+    tasks_dir, run_dir, args = _launch_args(tmp_path)
+    (tasks_dir / ".cache").mkdir()
+    (tasks_dir / "half-extracted").mkdir()
+
+    main([*args, "--eval", "5", "--train", "95"])
+
+    split_names = (run_dir / "train_tasks.txt").read_text().split() + (run_dir / "eval_tasks.txt").read_text().split()
+    assert sorted(split_names) == NAMES
