@@ -9,7 +9,10 @@ run inside their sandbox (mini-swe-agent, ...) reach it through
     uv run --isolated --extra fsdp --extra harbor --extra skycap \\
         -m examples.train_integrations.harbor_skycap.entrypoints.main_harbor_skycap \\
         trainer.policy.model.path=Qwen/Qwen3-8B generator.inference_engine.served_model_name=policy \\
-        generator.step_wise_trajectories=true data.train_data="['/path/to/harbor/tasks']" ...
+        generator.step_wise_trajectories=true data.train_data="['/path/to/harbor/tasks']" \\
+        trainer.eval_interval=-1 ...
+
+``trainer.eval_interval=-1`` turns eval off; to run it, see the README's Eval section.
 """
 
 import asyncio

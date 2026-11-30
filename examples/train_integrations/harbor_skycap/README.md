@@ -21,8 +21,11 @@ uv run --isolated --extra fsdp --extra harbor --extra skycap \
   generator.inference_engine.served_model_name=policy \
   generator.step_wise_trajectories=true generator.merge_stepwise_output=false \
   trainer.algorithm.max_seq_len=32768 \
-  data.train_data="['/path/to/harbor/tasks']"
+  data.train_data="['/path/to/harbor/tasks']" \
+  trainer.eval_interval=-1
 ```
+
+`trainer.eval_interval=-1` turns eval off; [Eval](#eval) says how to run it.
 
 The rest of the configuration is the sibling's: `harbor_trial_config` holds
 Harbor's `TrialConfig`, with defaults from `../harbor/harbor_trial_config/default.yaml`.
