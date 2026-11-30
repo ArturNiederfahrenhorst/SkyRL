@@ -12,9 +12,11 @@
 # (skipped when they are already there), splits them into training and held-out tasks, and
 # trains EPOCHS passes over the training tasks. It evaluates on the held-out tasks before the
 # first step, every EVAL_INTERVAL steps and after the last, checkpoints every CKPT_INTERVAL
-# steps and exports a merged Hugging Face model at every epoch end. A run's trials, skycap
-# records, checkpoints, exports and logs all land in $OUTPUT_ROOT/$RUN_NAME; launching again
-# with the same RUN_NAME resumes from its latest checkpoint.
+# steps and at every epoch end, and exports a merged Hugging Face model at every epoch end. A
+# run's trials, skycap records, checkpoints, exports and logs all land in
+# $OUTPUT_ROOT/$RUN_NAME; launching again with the same RUN_NAME resumes from its latest
+# checkpoint. Known limit with EPOCHS > 1: resuming from a checkpoint taken at an epoch end
+# skips the next epoch, because the trainer restores that epoch's spent data loader.
 #
 #   GENERATOR=skycap|baseline  which integration generates the rollouts (default skycap)
 #   NUM_TASKS                  training tasks (default NUM_PROMPTS)
