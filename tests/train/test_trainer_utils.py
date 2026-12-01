@@ -27,6 +27,7 @@ from skyrl.train.utils.trainer_utils import (
     handle_dynamic_sampling,
     handle_filter_sampling,
     handle_replace_sampling,
+    iter_restored_pass,
     run_on_each_node,
     sanitize_data_source,
     validate_consistency_for_latest_checkpoint,
@@ -973,6 +974,30 @@ def test_build_dataloader_worker_config(
         None if dataloader.multiprocessing_context is None else dataloader.multiprocessing_context.get_start_method()
     )
     assert start_method == expected_start_method
+
+
+@pytest.mark.parametrize("batches_before_save", [1, 4], ids=["mid-pass", "on-the-last-batch"])
+def test_iter_restored_pass(dummy_config, batches_before_save):
+    """A state saved mid-pass continues that pass. A state saved on the last batch of a pass has no
+    batches left, so the pass after it is yielded."""
+    dummy_config.trainer.train_batch_size = 2
+    dataset = MultiItemDataset(size=8)
+
+    dataloader = build_dataloader(dummy_config, dataset, is_train=True)
+    batches = iter(dataloader)
+    for _ in range(batches_before_save):
+        next(batches)
+    state = dataloader.state_dict()
+    rest_of_pass = list(batches)
+
+    restored = build_dataloader(dummy_config, dataset, is_train=True)
+    restored.load_state_dict(state)
+    resumed = list(iter_restored_pass(restored))
+
+    if rest_of_pass:
+        assert resumed == rest_of_pass
+    else:
+        assert sorted(item for batch in resumed for item in batch) == sorted(dataset.data)
 
 
 def test_validate_generator_output_invalid_rewards():
