@@ -10,10 +10,10 @@ SANDBOX_OWNER=<you> DAYTONA_KEY_FILE=<file with DAYTONA_API_KEY=...> \
   bash examples/train_integrations/harbor_skycap/tmax/run_tmax.sh
 ```
 
-Defaults: Qwen3.5-2B, LoRA r32, 2 GPUs colocated, 8 tasks × 8 samples per step, 16 steps, 64k context, TB-Lite ×
-1 before the first step and after the last. `run_tmax.sh` lists every knob. It is Megatron-only: Qwen3.5's
-248k-token vocabulary needs `trainer.fused_lm_head_logprob=true`, and FP8 rollouts need serialized FP8 weight
-sync, both of which only the Megatron backend has.
+Defaults: Tmax's algorithm (below) at a smoke-run scale: Qwen3.5-2B, full fine-tuning, 2 GPUs colocated, 8 tasks ×
+8 samples per step, 16 steps, 64k context, TB-Lite × 1 before the first step and after the last. `run_tmax.sh` lists
+every knob. It is Megatron-only: Qwen3.5's 248k-token vocabulary needs `trainer.fused_lm_head_logprob=true`, and
+FP8 rollouts need serialized FP8 weight sync, both of which only the Megatron backend has.
 
 ## The tasks
 
@@ -59,11 +59,24 @@ but it would not be under fully-async training.
 
 | Setting | Value | From |
 | --- | --- | --- |
-| Loss | DPPO, binary TV, δ 0.15 / 0.15 | SkyRL's ApexAgents recipe; Tmax uses 0.1 |
-| Advantage, aggregation | GRPO without std normalization, `prompt_mean` | SkyRL defaults |
+| Fine-tuning | full, LR 1e-6 (`LORA_RANK=32` for LoRA, LR 1e-4) | Tmax |
+| Loss | DPPO, binary TV, δ 0.1 / 0.1 | Tmax |
+| Advantage, aggregation | GRPO without std normalization (mean-centered), `token_mean` | Tmax |
 | Zero-variance groups | masked (`zero_variance_filter=true`) | Tmax |
-| Sampling | temperature 1.0, top-p 1.0, top-k 64 | Tmax; top-k because score centering needs it |
+| LM head | logits in fp32 in the trainer and in vLLM (`FP32_HEAD=1`) | Tmax |
+| Sampling | temperature 1.0, top-p 1.0, no top-k (64 with `CENTER=1`) | Tmax |
 | Context | 64k total, 16k per reply, 64 model calls per trial | Tmax |
+
+Tmax reports that its FP32 LM head removed the largest logprob spikes between the trainer and the sampler on
+Qwen3.5: with a bf16 head, both round every logit to bf16. Here both sides multiply the same bf16 weights and hidden
+states into fp32 logits: the trainer with the Triton fused LM head (`trainer.fused_lm_head_logprob_backend=triton`,
+which keeps the logits in fp32 accumulators), vLLM with `engine_init_kwargs.hf_overrides.head_dtype=float32`
+(`torch.mm` with an fp32 output). Tmax instead keeps the head's weights in fp32 on both sides. Either way the
+trainer and the sampler compute the same fp32 logits, up to summation order.
+
+Still different from Tmax: Tmax trains fully asynchronously (up to 4 steps stale) with active sampling, which
+refills the batch after dropping zero-variance groups, and caps DPPO's importance weight at 10. Here training is
+synchronous, zero-variance groups are only dropped, and the weight is uncapped.
 
 `FP8=1` sends FP8 rollout weights (`fp8_weight_sync_mode=blockwise`; LoRA stays merged so every sync carries
 full weights). `CENTER=1` turns on sample-support replay and score centering. The two are independent switches,

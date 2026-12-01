@@ -4,29 +4,35 @@
 #
 #   SANDBOX_OWNER=<you> bash examples/train_integrations/harbor_skycap/tmax/run_tmax.sh [extra overrides...]
 #
-# Defaults: Qwen3.5-2B, LoRA r32, 2 GPUs colocated, 8 tasks x 8 samples per step, 16 steps, 64k context,
-# DPPO + prompt_mean, TB-Lite x 1 before the first step and after the last. Prepares the tasks once
-# (prepare_tmax.py) under DATA_ROOT.
+# Defaults: Tmax's algorithm (full fine-tuning at LR 1e-6, an FP32 LM head, DPPO at 0.1, token-level loss, no
+# top-k) at a smoke-run scale: Qwen3.5-2B, 2 GPUs colocated, 8 tasks x 8 samples per step, 16 steps, 64k context,
+# TB-Lite x 1 before the first step and after the last. Prepares the tasks once (prepare_tmax.py) under DATA_ROOT.
 #
 #   MODEL                      the policy (default Qwen/Qwen3.5-2B); skycap needs a renderer for its exact name
-#   LORA_RANK, LORA_ALPHA, LR  LoRA rank and alpha (default 32, 32) and learning rate (default 1e-4)
+#   LORA_RANK, LORA_ALPHA      LoRA rank and alpha (default 0: full fine-tuning, as Tmax; alpha 32)
+#   LR                         learning rate (default 1e-6 for full fine-tuning, as Tmax; 1e-4 with LoRA)
 #   NUM_PROMPTS, GROUP_SIZE    tasks per step and samples per task (default 8 x 8)
 #   STEPS                      training steps (default 16); tasks are drawn from all of Tmax, shuffled with SEED
 #   SEED                       the trainer's seed, which also fixes the task order (default 42)
 #   MAX_MODEL_LEN              context length, prompt and completions (default 65536)
 #   TURN_TOKENS, AGENT_STEPS   Vanillux2's max tokens per reply and model calls per trial (default 16384, 64)
 #   AGENT_TIMEOUT_SEC          wall time per trial (default: the task's own, 600 s for Tmax)
-#   TOP_K                      sampling top-k (default 64; score centering needs it > 1). Temperature and
-#                              top-p are 1.0. skycap imposes these on every call, eval included
+#   TOP_K                      sampling top-k (default -1, none, as Tmax; 64 with CENTER=1, since score centering
+#                              needs it > 1). Temperature and top-p are 1.0. skycap imposes these on every call,
+#                              eval included
+#   FP32_HEAD=0|1              the LM head's logits in fp32 in both the trainer and vLLM, as Tmax does to narrow the
+#                              trainer-sampler logprob gap (default 1). Both multiply bf16 operands into fp32 logits:
+#                              the trainer's Triton fused LM head (fused_lm_head_logprob_backend=triton) and vLLM's
+#                              hf_overrides.head_dtype=float32. 0 rounds the logits to bf16 on both sides
 #   FP8=0|1                    FP8 rollouts: each weight sync quantises the merged weights in 128x128 blocks
 #                              (fp8_weight_sync_mode=blockwise) and vLLM samples with FP8 GEMMs (default 0)
 #   CENTER=0|1                 sample-support replay + score centering (default 0)
 #   ZERO_VARIANCE_FILTER       mask groups whose samples all scored the same (default true, as Tmax does). A masked
 #                              row also drops out of the policy metrics, so set false to measure the trainer-sampler
 #                              gap on a model that solves almost nothing
-#   DPPO_DELTA                 DPPO's binary total-variation threshold, both sides (default 0.15, SkyRL's ApexAgents
-#                              recipe; Tmax uses 0.1)
-#   LOSS_REDUCTION             prompt_mean (default, SkyRL's) or token_mean (Tmax's token-level loss)
+#   DPPO_DELTA                 DPPO's binary total-variation threshold, both sides (default 0.1, Tmax's; SkyRL's
+#                              ApexAgents recipe uses 0.15)
+#   LOSS_REDUCTION             token_mean (default, Tmax's token-level loss) or prompt_mean (SkyRL's default)
 #   EVAL_TRIALS               TB-Lite trials per task (default 1; Tmax uses 3); 0 turns eval off
 #   EVAL_INTERVAL              steps between TB-Lite evals (default STEPS: before the first step and after the last)
 #   EVAL_SET=tblite|tb2        TB-Lite (100 tasks, Tmax's checkpoint selection) or Terminal-Bench 2.0 (89 tasks, the
@@ -74,9 +80,9 @@ DAYTONA_KEY_FILE="${DAYTONA_KEY_FILE:-$HOME/.config/skyrl/daytona.env}"
 WANDB_KEY_FILE="${WANDB_KEY_FILE:-$HOME/default/wandb_key.key}"
 MODEL="${MODEL:-Qwen/Qwen3.5-2B}"
 SERVED_MODEL_NAME="${SERVED_MODEL_NAME:-$(basename "$MODEL")}"
-LORA_RANK="${LORA_RANK:-32}"
+LORA_RANK="${LORA_RANK:-0}"
 LORA_ALPHA="${LORA_ALPHA:-32}"
-LR="${LR:-1.0e-4}"
+LR="${LR:-$([[ "$LORA_RANK" == 0 ]] && echo 1.0e-6 || echo 1.0e-4)}"
 NUM_PROMPTS="${NUM_PROMPTS:-8}"
 GROUP_SIZE="${GROUP_SIZE:-8}"
 STEPS="${STEPS:-16}"
@@ -85,12 +91,13 @@ MAX_MODEL_LEN="${MAX_MODEL_LEN:-65536}"
 TURN_TOKENS="${TURN_TOKENS:-16384}"
 AGENT_STEPS="${AGENT_STEPS:-64}"
 AGENT_TIMEOUT_SEC="${AGENT_TIMEOUT_SEC:-null}"
-TOP_K="${TOP_K:-64}"
 FP8="${FP8:-0}"
 CENTER="${CENTER:-0}"
+TOP_K="${TOP_K:-$([[ "$CENTER" == 1 ]] && echo 64 || echo -1)}"
+FP32_HEAD="${FP32_HEAD:-1}"
 ZERO_VARIANCE_FILTER="${ZERO_VARIANCE_FILTER:-true}"
-DPPO_DELTA="${DPPO_DELTA:-0.15}"
-LOSS_REDUCTION="${LOSS_REDUCTION:-prompt_mean}"
+DPPO_DELTA="${DPPO_DELTA:-0.1}"
+LOSS_REDUCTION="${LOSS_REDUCTION:-token_mean}"
 EVAL_TRIALS="${EVAL_TRIALS:-1}"
 EVAL_INTERVAL="${EVAL_INTERVAL:-$STEPS}"
 CKPT_INTERVAL="${CKPT_INTERVAL:-8}"
@@ -180,6 +187,14 @@ case "$CENTER" in
      ) ;;
   *) echo "CENTER must be 0 or 1, got $CENTER" >&2; exit 1 ;;
 esac
+case "$FP32_HEAD" in
+  0) ;;
+  1) SWITCH_ARGS+=(
+       trainer.fused_lm_head_logprob_backend=triton
+       generator.inference_engine.engine_init_kwargs.hf_overrides.head_dtype=float32
+     ) ;;
+  *) echo "FP32_HEAD must be 0 or 1, got $FP32_HEAD" >&2; exit 1 ;;
+esac
 if [[ "$EVAL_TRIALS" == 0 ]]; then
   EVAL_ARGS=(trainer.eval_interval=-1 trainer.eval_before_train=false)
 else
@@ -214,7 +229,7 @@ export CUDA_HOME="${CUDA_HOME:-/usr/local/cuda}"
 export RAY_ADDRESS=local
 export RAY_enable_ray_event=0
 export RAY_enable_core_worker_ray_event_to_aggregator=0
-echo "==> $RUN_NAME in $RUN_DIR: $MODEL, $NUM_PROMPTS tasks x $GROUP_SIZE samples, $STEPS steps, FP8=$FP8 CENTER=$CENTER"
+echo "==> $RUN_NAME in $RUN_DIR: $MODEL ($([[ "$LORA_RANK" == 0 ]] && echo "full fine-tuning" || echo "LoRA r$LORA_RANK"), LR $LR), $NUM_PROMPTS tasks x $GROUP_SIZE samples, $STEPS steps, FP8=$FP8 CENTER=$CENTER FP32_HEAD=$FP32_HEAD"
 echo "==> sandboxes labelled owner=$SANDBOX_OWNER run=$RUN_NAME, at most $MAX_CONCURRENCY at once, deleted after ${SANDBOX_IDLE_MINUTES}m idle"
 
 uv run --isolated --extra megatron --extra harbor --extra skycap "${TMAX_WITH[@]}" \
