@@ -50,4 +50,12 @@ def test_tilelang_compiles_with_the_cuda_wheels(tmp_path):
 
     result = subprocess.run([sys.executable, str(script)], env=env, capture_output=True, text=True)
 
-    assert result.returncode == 0, result.stderr[-3000:]
+    assert result.returncode == 0, _compiler_errors(result.stderr)
+
+
+def _compiler_errors(stderr: str) -> str:
+    """The compiler's error lines and the nvcc command. The full output also holds the kernel source and warnings."""
+    lines = stderr.splitlines()
+    errors = [line for line in lines if "error" in line.lower() and "warning" not in line.lower()]
+    command = [line for line in lines if line.startswith("Command: ")]
+    return "\n".join(errors[:20] + command[-1:]) or stderr[-3000:]
