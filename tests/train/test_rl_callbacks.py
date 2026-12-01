@@ -433,6 +433,86 @@ def test_step_in_flight_at_epoch_boundary_is_abandoned_cleanly(monkeypatch):
     assert not trainer.all_timings
 
 
+def _trainer_with_real_checkpoints(cfg, monkeypatch, recorder, trained_prompts):
+    """A RayPPOTrainer with generation and the worker calls mocked. Its dataloader is real, and so
+    are the checkpoint files the driver writes and reads (``data.pt``, ``trainer_state.pt``)."""
+    tokenizer = MagicMock()
+    tokenizer.pad_token_id = 0
+    tokenizer.eos_token_id = 2
+    trainer = RayPPOTrainer(
+        cfg=cfg,
+        tracker=MagicMock(),
+        tokenizer=tokenizer,
+        train_dataset=DummyDataset(size=4),
+        eval_dataset=DummyDataset(size=2),
+        inference_engine_client=None,
+        generator=MagicMock(),
+        callbacks=[recorder],
+    )
+    trainer.dispatch = MagicMock()
+    trainer.dispatch.save_weights_for_sampler = AsyncMock(return_value=None)
+    trainer.dispatch.get_lcm_dp_size = MagicMock(return_value=1)
+
+    monkeypatch.setattr(trainer, "init_weight_sync_state", lambda: None)
+    monkeypatch.setattr(
+        trainer, "generate", AsyncMock(return_value={"rollout_metrics": None, "response_ids": [[1]], "rewards": [0.0]})
+    )
+    monkeypatch.setattr(trainer, "eval", AsyncMock(return_value={"eval/score": 0.5}))
+    monkeypatch.setattr(trainer, "postprocess_generator_output", lambda gen_out, uids: (gen_out, uids))
+    monkeypatch.setattr(trainer, "convert_to_training_input", lambda *_args, **_kw: _stub_training_input())
+    monkeypatch.setattr(trainer, "fwd_logprobs_values_reward", lambda batch: batch)
+    monkeypatch.setattr(trainer, "compute_advantages_and_returns", lambda batch: batch)
+    monkeypatch.setattr(trainer, "train_critic_and_policy", lambda batch: {"policy_loss": 0.42})
+    # Removing old checkpoints runs a Ray task on every worker node.
+    monkeypatch.setattr(trainer, "_cleanup_old_checkpoints", lambda: None)
+
+    def _record_prompts(rand_prompts, *_args, **_kw):
+        trained_prompts.append(sorted(prompt[0]["content"] for prompt, _ in rand_prompts))
+        return {"prompts": [[{"role": "user", "content": "q"}]]}, ["uid-0"]
+
+    monkeypatch.setattr("skyrl.train.trainer.prepare_generator_input", _record_prompts)
+    return trainer
+
+
+@pytest.mark.parametrize("relaunch_step", [1, 2, 4], ids=["mid-epoch", "epoch-end", "last-epoch-end"])
+def test_relaunch_from_checkpoint_trains_the_remaining_steps(monkeypatch, tmp_path, relaunch_step):
+    """A run relaunched from a checkpoint trains the steps that were left, under the epoch numbers
+    of the uninterrupted run, and ends with the final evaluation.
+
+    3 epochs of 2 steps. The checkpoints of steps 2 and 4 are saved on the last batch of an epoch,
+    so the dataloader state in them has no batches left.
+    """
+
+    def run(resume_from=None):
+        cfg = _build_test_cfg()
+        cfg.trainer.epochs = 3
+        cfg.trainer.eval_interval = 100
+        cfg.trainer.ckpt_interval = 1
+        cfg.trainer.ckpt_path = str(tmp_path / ("relaunch" if resume_from else "first"))
+        if resume_from:
+            cfg.trainer.resume_mode = "from_path"
+            cfg.trainer.resume_path = str(tmp_path / "first" / f"global_step_{resume_from}")
+        recorder, trained_prompts = RecorderCallback(), []
+        asyncio.run(_trainer_with_real_checkpoints(cfg, monkeypatch, recorder, trained_prompts).train())
+        events = {name: [snap for event, snap in recorder.events if event == name] for name, _ in recorder.events}
+        steps = [(snap["global_step"], snap["epoch"]) for snap in events.get("on_step_end", [])]
+        evals = [snap["global_step"] for snap in events.get("on_eval_end", [])]
+        epoch_starts = [snap["epoch"] for snap in events.get("on_epoch_start", [])]
+        return steps, evals, epoch_starts, trained_prompts
+
+    full_steps, _, _, full_prompts = run()
+    assert full_steps == [(1, 0), (2, 0), (3, 1), (4, 1), (5, 2), (6, 2)]
+
+    steps, evals, epoch_starts, prompts = run(resume_from=relaunch_step)
+    assert steps == full_steps[relaunch_step:]
+    assert evals == [6]
+    assert epoch_starts == sorted({epoch for _, epoch in steps})
+    # Every epoch trains each prompt once, counting the steps from before the relaunch.
+    trained = full_prompts[:relaunch_step] + prompts
+    for epoch in range(3):
+        assert sorted(sum(trained[2 * epoch : 2 * epoch + 2], [])) == ["q0", "q1", "q2", "q3"]
+
+
 def test_callbacks_fire_during_fully_async_training(monkeypatch):
     """A 2-step fully-async run fires every relevant event, in order, with the right payloads.
 
