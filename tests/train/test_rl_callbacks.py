@@ -179,36 +179,24 @@ def _build_test_cfg():
     return cfg
 
 
-# ---------------------------------------------------------------------------
-# Test
-# ---------------------------------------------------------------------------
-
-
-# TODO (sumanthrh): See if heavy mocking in this test can be reduced
+# TODO (sumanthrh): See if heavy mocking in this helper can be reduced
 # Currently there isn't a better option due to the number of worker-related training methods
-def test_callbacks_fire_during_rl_training(monkeypatch):
-    """A 2-step PPO run fires every relevant event, in order, with the right payloads."""
-    cfg = _build_test_cfg()
-
+def _build_mocked_trainer(cfg, monkeypatch, callbacks) -> RayPPOTrainer:
+    """A RayPPOTrainer over a 4-example dataset (2 batches per epoch) whose generation and worker
+    calls are mocked, so ``train()`` only exercises the trainer's own orchestration."""
     tokenizer = MagicMock()
     tokenizer.pad_token_id = 0
     tokenizer.eos_token_id = 2
-
-    tracker = MagicMock()
-
-    recorder = RecorderCallback()
-    force_eval = ForceEvaluateAtStep(step=1)
-    force_save = ForceSaveAtStep(step=2)
     trainer = RayPPOTrainer(
         cfg=cfg,
-        tracker=tracker,
+        tracker=MagicMock(),
         tokenizer=tokenizer,
         # train_batch_size=2 (from example_dummy_config) -> 4 examples gives 2 batches = 2 steps.
         train_dataset=DummyDataset(size=4),
         eval_dataset=DummyDataset(size=2),
         inference_engine_client=None,
         generator=MagicMock(),
-        callbacks=[recorder, force_eval, force_save],
+        callbacks=callbacks,
     )
 
     # Replace dispatch (normally built by build_models). The loop awaits
@@ -235,16 +223,11 @@ def test_callbacks_fire_during_rl_training(monkeypatch):
         ),
     )
     monkeypatch.setattr(trainer, "eval", AsyncMock(return_value={"eval/score": 0.5}))
-
     monkeypatch.setattr(trainer, "postprocess_generator_output", lambda gen_out, uids: (gen_out, uids))
     monkeypatch.setattr(trainer, "convert_to_training_input", lambda *_args, **_kw: _stub_training_input())
     monkeypatch.setattr(trainer, "fwd_logprobs_values_reward", lambda batch: batch)
     monkeypatch.setattr(trainer, "compute_advantages_and_returns", lambda batch: batch)
     monkeypatch.setattr(trainer, "train_critic_and_policy", lambda batch: {"policy_loss": 0.42})
-
-    # Stub save_checkpoints so the callback-driven save doesn't touch disk.
-    # on_save still receives the fake path the stub returns.
-    monkeypatch.setattr(trainer, "save_checkpoints", lambda: _FAKE_CKPT_PATH)
 
     # prepare_generator_input has a heavy signature; bypass it via a
     # module-level patch so the trainer's call site gets back something
@@ -253,6 +236,26 @@ def test_callbacks_fire_during_rl_training(monkeypatch):
         "skyrl.train.trainer.prepare_generator_input",
         lambda *_args, **_kw: ({"prompts": [[{"role": "user", "content": "q"}]]}, ["uid-0"]),
     )
+    return trainer
+
+
+# ---------------------------------------------------------------------------
+# Test
+# ---------------------------------------------------------------------------
+
+
+def test_callbacks_fire_during_rl_training(monkeypatch):
+    """A 2-step PPO run fires every relevant event, in order, with the right payloads."""
+    cfg = _build_test_cfg()
+
+    recorder = RecorderCallback()
+    force_eval = ForceEvaluateAtStep(step=1)
+    force_save = ForceSaveAtStep(step=2)
+    trainer = _build_mocked_trainer(cfg, monkeypatch, [recorder, force_eval, force_save])
+
+    # Stub save_checkpoints so the callback-driven save doesn't touch disk.
+    # on_save still receives the fake path the stub returns.
+    monkeypatch.setattr(trainer, "save_checkpoints", lambda: _FAKE_CKPT_PATH)
 
     # Enable the resume branch and stamp a "load_checkpoints" marker into
     # recorder.events so the event-order assertion below proves on_train_start
@@ -359,47 +362,13 @@ def test_step_in_flight_at_epoch_boundary_is_abandoned_cleanly(monkeypatch):
     cfg.trainer.algorithm.dynamic_sampling.type = "filter"
     cfg.generator.inference_engine.enable_ray_prometheus_stats = True
 
-    tokenizer = MagicMock()
-    tokenizer.pad_token_id = 0
-    tokenizer.eos_token_id = 2
-
     recorder = RecorderCallback()
-    trainer = RayPPOTrainer(
-        cfg=cfg,
-        tracker=MagicMock(),
-        tokenizer=tokenizer,
-        train_dataset=DummyDataset(size=4),
-        eval_dataset=DummyDataset(size=2),
-        inference_engine_client=None,
-        generator=MagicMock(),
-        callbacks=[recorder],
-    )
-
-    dispatch_mock = MagicMock()
-    dispatch_mock.save_weights_for_sampler = AsyncMock(return_value=None)
-    dispatch_mock.get_lcm_dp_size = MagicMock(return_value=1)
-    trainer.dispatch = dispatch_mock
+    trainer = _build_mocked_trainer(cfg, monkeypatch, [recorder])
 
     # Real scraper (so its start/pause/resume/stop guards are exercised), but with
     # the Ray/Prometheus read stubbed out. A None snapshot makes stop() return {}.
     assert trainer._vllm_metrics_scraper is not None
     monkeypatch.setattr(trainer._vllm_metrics_scraper, "_read_snapshot", AsyncMock(return_value=None))
-
-    monkeypatch.setattr(trainer, "init_weight_sync_state", lambda: None)
-    monkeypatch.setattr(
-        trainer,
-        "generate",
-        AsyncMock(return_value={"rollout_metrics": None, "response_ids": [[1]], "rewards": [0.0]}),
-    )
-    monkeypatch.setattr(trainer, "postprocess_generator_output", lambda gen_out, uids: (gen_out, uids))
-    monkeypatch.setattr(trainer, "convert_to_training_input", lambda *_args, **_kw: _stub_training_input())
-    monkeypatch.setattr(trainer, "fwd_logprobs_values_reward", lambda batch: batch)
-    monkeypatch.setattr(trainer, "compute_advantages_and_returns", lambda batch: batch)
-    monkeypatch.setattr(trainer, "train_critic_and_policy", lambda batch: {"policy_loss": 0.42})
-    monkeypatch.setattr(
-        "skyrl.train.trainer.prepare_generator_input",
-        lambda *_args, **_kw: ({"prompts": [[{"role": "user", "content": "q"}]]}, ["uid-0"]),
-    )
 
     # Resample on the 2nd batch -- the last one of epoch 0 -- so the step spans the
     # epoch boundary. Every other batch completes its step normally.
@@ -433,47 +402,6 @@ def test_step_in_flight_at_epoch_boundary_is_abandoned_cleanly(monkeypatch):
     assert not trainer.all_timings
 
 
-def _trainer_with_real_checkpoints(cfg, monkeypatch, recorder, trained_prompts):
-    """A RayPPOTrainer with generation and the worker calls mocked. Its dataloader is real, and so
-    are the checkpoint files the driver writes and reads (``data.pt``, ``trainer_state.pt``)."""
-    tokenizer = MagicMock()
-    tokenizer.pad_token_id = 0
-    tokenizer.eos_token_id = 2
-    trainer = RayPPOTrainer(
-        cfg=cfg,
-        tracker=MagicMock(),
-        tokenizer=tokenizer,
-        train_dataset=DummyDataset(size=4),
-        eval_dataset=DummyDataset(size=2),
-        inference_engine_client=None,
-        generator=MagicMock(),
-        callbacks=[recorder],
-    )
-    trainer.dispatch = MagicMock()
-    trainer.dispatch.save_weights_for_sampler = AsyncMock(return_value=None)
-    trainer.dispatch.get_lcm_dp_size = MagicMock(return_value=1)
-
-    monkeypatch.setattr(trainer, "init_weight_sync_state", lambda: None)
-    monkeypatch.setattr(
-        trainer, "generate", AsyncMock(return_value={"rollout_metrics": None, "response_ids": [[1]], "rewards": [0.0]})
-    )
-    monkeypatch.setattr(trainer, "eval", AsyncMock(return_value={"eval/score": 0.5}))
-    monkeypatch.setattr(trainer, "postprocess_generator_output", lambda gen_out, uids: (gen_out, uids))
-    monkeypatch.setattr(trainer, "convert_to_training_input", lambda *_args, **_kw: _stub_training_input())
-    monkeypatch.setattr(trainer, "fwd_logprobs_values_reward", lambda batch: batch)
-    monkeypatch.setattr(trainer, "compute_advantages_and_returns", lambda batch: batch)
-    monkeypatch.setattr(trainer, "train_critic_and_policy", lambda batch: {"policy_loss": 0.42})
-    # Removing old checkpoints runs a Ray task on every worker node.
-    monkeypatch.setattr(trainer, "_cleanup_old_checkpoints", lambda: None)
-
-    def _record_prompts(rand_prompts, *_args, **_kw):
-        trained_prompts.append(sorted(prompt[0]["content"] for prompt, _ in rand_prompts))
-        return {"prompts": [[{"role": "user", "content": "q"}]]}, ["uid-0"]
-
-    monkeypatch.setattr("skyrl.train.trainer.prepare_generator_input", _record_prompts)
-    return trainer
-
-
 @pytest.mark.parametrize("relaunch_step", [1, 2, 4], ids=["mid-epoch", "epoch-end", "last-epoch-end"])
 def test_relaunch_from_checkpoint_trains_the_remaining_steps(monkeypatch, tmp_path, relaunch_step):
     """A run relaunched from a checkpoint trains the steps that were left, under the epoch numbers
@@ -493,7 +421,17 @@ def test_relaunch_from_checkpoint_trains_the_remaining_steps(monkeypatch, tmp_pa
             cfg.trainer.resume_mode = "from_path"
             cfg.trainer.resume_path = str(tmp_path / "first" / f"global_step_{resume_from}")
         recorder, trained_prompts = RecorderCallback(), []
-        asyncio.run(_trainer_with_real_checkpoints(cfg, monkeypatch, recorder, trained_prompts).train())
+        # save_checkpoints and load_checkpoints stay real: data.pt and trainer_state.pt go through disk.
+        trainer = _build_mocked_trainer(cfg, monkeypatch, [recorder])
+        # Removing old checkpoints runs a Ray task on every worker node.
+        monkeypatch.setattr(trainer, "_cleanup_old_checkpoints", lambda: None)
+
+        def _record_prompts(rand_prompts, *_args, **_kw):
+            trained_prompts.append(sorted(prompt[0]["content"] for prompt, _ in rand_prompts))
+            return {"prompts": [[{"role": "user", "content": "q"}]]}, ["uid-0"]
+
+        monkeypatch.setattr("skyrl.train.trainer.prepare_generator_input", _record_prompts)
+        asyncio.run(trainer.train())
         events = {name: [snap for event, snap in recorder.events if event == name] for name, _ in recorder.events}
         steps = [(snap["global_step"], snap["epoch"]) for snap in events.get("on_step_end", [])]
         evals = [snap["global_step"] for snap in events.get("on_eval_end", [])]
