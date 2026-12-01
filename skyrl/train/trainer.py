@@ -96,6 +96,7 @@ from skyrl.train.utils.trainer_utils import (
     cleanup_old_checkpoints,
     extract_step_from_path,
     finalize_minibatch_rollout_logprob_diff_std,
+    iter_restored_pass,
     run_on_each_node,
     validate_consistency_for_latest_checkpoint,
     validate_generator_output,
@@ -148,6 +149,7 @@ class RayPPOTrainer:
 
         self._metrics_finalized = False
         self._resumed_from_checkpoint = False
+        self._train_dataloader_state_restored = False
 
         self._ray_gpu_monitor = RayGpuMonitor() if cfg.trainer.enable_ray_gpu_monitor else None
 
@@ -370,7 +372,13 @@ class RayPPOTrainer:
                 # dynamic-sampling into account (which span multiple inner iterations
                 # before completing a logical step).
                 step_started = False
-                for _, rand_prompts in enumerate(self.train_dataloader):
+                # The first pass after a restore has no batches left when the checkpoint was
+                # saved on the last batch of an epoch; `iter_restored_pass` then yields the next pass.
+                train_batches = self.train_dataloader
+                if self._train_dataloader_state_restored:
+                    self._train_dataloader_state_restored = False
+                    train_batches = iter_restored_pass(self.train_dataloader)
+                for _, rand_prompts in enumerate(train_batches):
                     if not step_started:
                         self._fire("on_step_start")
                         step_started = True
@@ -1866,6 +1874,7 @@ class RayPPOTrainer:
                 with io.open_file(dataloader_state_path, "rb") as f:
                     dataloader_state = torch.load(f, map_location="cpu", weights_only=False)
                 self.train_dataloader.load_state_dict(dataloader_state)
+                self._train_dataloader_state_restored = True
                 logger.info("Successfully loaded dataloader state")
             except Exception as e:
                 logger.warning(f"Failed to load dataloader state: {e}. Dataloader will start from beginning.")
