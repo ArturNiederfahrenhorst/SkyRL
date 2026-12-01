@@ -45,7 +45,9 @@
 #   OUTPUT_ROOT                where run directories go (default /mnt/cluster_storage/tmax/runs when it exists,
 #                              else /tmp/tmax/runs)
 #   NUM_GPUS, NUM_ENGINES, TP_SIZE   GPUs, vLLM engines and their tensor parallelism (default 2, 2, 1)
-#   MEGATRON_TP, MEGATRON_PP   Megatron parallelism (default 1, 1)
+#   MEGATRON_TP, MEGATRON_PP   Megatron parallelism (default 1, 1; tensor parallelism 2 for full fine-tuning on 2 or
+#                              more GPUs: Qwen3.5-4B at 64k runs out of memory on 2 H100s at 1, once Adam's state
+#                              is resident from the second step on)
 #   GPU_MEMORY_UTILIZATION     vLLM's share of each GPU next to the trainer (default 0.6)
 #   MAX_CONCURRENCY            trials (so sandboxes) in flight, eval included (default 64). The Daytona org is
 #                              shared: keep it well under what others leave free
@@ -105,7 +107,7 @@ MAX_CKPTS="${MAX_CKPTS:-2}"
 NUM_GPUS="${NUM_GPUS:-2}"
 NUM_ENGINES="${NUM_ENGINES:-2}"
 TP_SIZE="${TP_SIZE:-1}"
-MEGATRON_TP="${MEGATRON_TP:-1}"
+MEGATRON_TP="${MEGATRON_TP:-$([[ "$LORA_RANK" == 0 && "$NUM_GPUS" -ge 2 ]] && echo 2 || echo 1)}"
 MEGATRON_PP="${MEGATRON_PP:-1}"
 GPU_MEMORY_UTILIZATION="${GPU_MEMORY_UTILIZATION:-0.6}"
 MAX_CONCURRENCY="${MAX_CONCURRENCY:-64}"

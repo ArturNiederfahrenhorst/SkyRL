@@ -59,7 +59,7 @@ but it would not be under fully-async training.
 
 | Setting | Value | From |
 | --- | --- | --- |
-| Fine-tuning | full, LR 1e-6 (`LORA_RANK=32` for LoRA, LR 1e-4) | Tmax |
+| Fine-tuning | full, LR 1e-6, Megatron tensor parallelism 2 on 2+ GPUs (`LORA_RANK=32` for LoRA, LR 1e-4) | Tmax |
 | Loss | DPPO, binary TV, δ 0.1 / 0.1 | Tmax |
 | Advantage, aggregation | GRPO without std normalization (mean-centered), `token_mean` | Tmax |
 | Zero-variance groups | masked (`zero_variance_filter=true`) | Tmax |
