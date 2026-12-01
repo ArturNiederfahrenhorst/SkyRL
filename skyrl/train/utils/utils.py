@@ -1195,13 +1195,10 @@ def prepare_runtime_environment(cfg: SkyRLTrainConfig) -> dict[str, str]:
     if annotation_cfg.enabled and (token := os.environ.get(annotation_cfg.token_env_var)):
         env_vars[annotation_cfg.token_env_var] = token
 
-    # TileLang JITs kernels by shelling out to nvcc, and picks its toolkit from CUDA_HOME,
-    # defaulting to the pip wheel tree (site-packages/nvidia/cu13). That tree can be internally
-    # inconsistent -- e.g. nvidia-cuda-nvcc==13.3 next to nvidia-cuda-runtime==13.0 -- and
-    # nvidia-cuda-cccl then rejects the pair at compile time with "CUDA compiler and CUDA toolkit
-    # headers are incompatible". Pointing CUDA_HOME at a self-consistent system toolkit
-    # (e.g. /usr/local/cuda-13.3) fixes it. Workers are re-exec'd through the runtime env, so a
-    # plain driver export does not reach them; forward it here for both trainer and engine actors.
+    # TileLang JITs kernels by shelling out to nvcc. It takes the CUDA toolkit from CUDA_HOME, ahead
+    # of an nvcc on PATH and of the pip CUDA wheels (site-packages/nvidia/cu13). Workers are
+    # re-exec'd through the runtime env, so a plain driver export does not reach them; forward it
+    # here for both trainer and engine actors.
     if os.environ.get("CUDA_HOME"):
         env_vars["CUDA_HOME"] = os.environ["CUDA_HOME"]
 

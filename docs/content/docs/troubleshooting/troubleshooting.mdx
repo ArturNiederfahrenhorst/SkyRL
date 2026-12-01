@@ -87,6 +87,13 @@ inference engine are separate processes with separate allocators:
 
 See [`TrainerConfig.use_expandable_segments`](/docs/api-ref/skyrl/config) for details.
 
+## `CUDA compiler and CUDA toolkit headers are incompatible`
+
+TileLang compiles some kernels at run time with `nvcc`: fla's GatedDeltaNet backward for Qwen3.5 and Qwen3.6 on Hopper, megatron-core's `dsa_kernel_backend=tilelang` kernels, and vLLM's mHC kernels for GLM-5.3-Flash. It takes the CUDA toolkit from `CUDA_HOME` (or `CUDA_PATH`), then from an `nvcc` on `PATH`, then from the `nvidia-cuda-nvcc` wheel. This error means the `nvcc` it found and the CUDA headers next to it belong to different CUDA releases.
+
+- SkyRL's `uv.lock` holds the wheel's compiler at the CUDA release of the runtime wheels. An environment that was not installed from the lock can end up with a newer `nvidia-cuda-nvcc`; reinstall it with `uv sync` or `uv run --isolated`. If you depend on SkyRL as a library, copy `constraint-dependencies` from SkyRL's `pyproject.toml` (see [Using SkyRL as a Library](../getting-started/library)).
+- Or point `CUDA_HOME` at a complete CUDA toolkit of one release, for example `export CUDA_HOME=/usr/local/cuda`. SkyRL forwards `CUDA_HOME` to the trainer and inference engine actors.
+
 ## Memory leaks during training with code that uses `multiprocessing`
 
 One of the most common issues during training is unexplained memory leaks that lead to CPU RAM OOMs. The root cause can be varied, but typically you can get to the problematic piece of code by just inspecting memory usage: 
