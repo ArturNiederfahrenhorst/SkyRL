@@ -24,7 +24,10 @@
 #   ZERO_VARIANCE_FILTER       mask groups whose samples all scored the same (default true, as Tmax does). A masked
 #                              row also drops out of the policy metrics, so set false to measure the trainer-sampler
 #                              gap on a model that solves almost nothing
-#   EVAL_TRIALS                TB-Lite trials per task (default 1; Tmax uses 3); 0 turns eval off
+#   DPPO_DELTA                 DPPO's binary total-variation threshold, both sides (default 0.15, SkyRL's ApexAgents
+#                              recipe; Tmax uses 0.1)
+#   LOSS_REDUCTION             prompt_mean (default, SkyRL's) or token_mean (Tmax's token-level loss)
+#   EVAL_TRIALS               TB-Lite trials per task (default 1; Tmax uses 3); 0 turns eval off
 #   EVAL_INTERVAL              steps between TB-Lite evals (default STEPS: before the first step and after the last)
 #   EVAL_SET=tblite|tb2        TB-Lite (100 tasks, Tmax's checkpoint selection) or Terminal-Bench 2.0 (89 tasks, the
 #                              paper's benchmark; tasks allow up to 3600 s) (default tblite)
@@ -86,6 +89,8 @@ TOP_K="${TOP_K:-64}"
 FP8="${FP8:-0}"
 CENTER="${CENTER:-0}"
 ZERO_VARIANCE_FILTER="${ZERO_VARIANCE_FILTER:-true}"
+DPPO_DELTA="${DPPO_DELTA:-0.15}"
+LOSS_REDUCTION="${LOSS_REDUCTION:-prompt_mean}"
 EVAL_TRIALS="${EVAL_TRIALS:-1}"
 EVAL_INTERVAL="${EVAL_INTERVAL:-$STEPS}"
 CKPT_INTERVAL="${CKPT_INTERVAL:-8}"
@@ -275,9 +280,9 @@ uv run --isolated --extra megatron --extra harbor --extra skycap "${TMAX_WITH[@]
   trainer.update_epochs_per_batch=1 \
   trainer.algorithm.advantage_estimator=grpo \
   trainer.algorithm.policy_loss_type=dppo \
-  trainer.algorithm.dppo.delta_low=0.15 \
-  trainer.algorithm.dppo.delta_high=0.15 \
-  trainer.algorithm.loss_reduction=prompt_mean \
+  trainer.algorithm.dppo.delta_low="$DPPO_DELTA" \
+  trainer.algorithm.dppo.delta_high="$DPPO_DELTA" \
+  trainer.algorithm.loss_reduction="$LOSS_REDUCTION" \
   trainer.algorithm.grpo_norm_by_std=false \
   trainer.algorithm.zero_variance_filter="$ZERO_VARIANCE_FILTER" \
   trainer.algorithm.use_kl_loss=false \
@@ -298,7 +303,7 @@ uv run --isolated --extra megatron --extra harbor --extra skycap "${TMAX_WITH[@]
   trainer.placement.ref_num_gpus_per_node="$NUM_GPUS" \
   "${EVAL_ARGS[@]}" \
   "${SWITCH_ARGS[@]}" \
-  "${SANDBOX_ARGS[@]}" \
+  ${SANDBOX_ARGS[@]+"${SANDBOX_ARGS[@]}"} \
   "$@" 2>&1 | tee -a "$RUN_DIR/run.log"
 
 echo
