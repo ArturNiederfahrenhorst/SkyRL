@@ -1,15 +1,14 @@
-"""CPU test that TileLang compiles a kernel with the CUDA compiler wheels in ``uv.lock``.
+"""CPU test that the CUDA compiler wheels in ``uv.lock`` match the CUDA runtime headers.
 
 TileLang compiles its kernels (fla's GatedDeltaNet backward, megatron-core's DSA kernels, vLLM's mHC kernels) with the
 ``nvidia-cuda-nvcc`` wheel when no other CUDA toolkit is in ``CUDA_HOME`` or on ``PATH``. ``nvidia-cuda-cccl`` stops
-that compile unless the wheel's nvcc and the CUDA runtime headers are the same CUDA release, so ``pyproject.toml``
-holds the compiler wheels at torch's CUDA release (``constraint-dependencies``). Compiling needs no GPU.
+that compile with an ``#error`` unless the wheel's nvcc and the CUDA runtime headers are the same CUDA release, so
+``pyproject.toml`` holds the compiler wheels at torch's CUDA release (``constraint-dependencies``).
 """
 
 import os
 import subprocess
 import sys
-import textwrap
 
 import pytest
 
@@ -18,44 +17,33 @@ pytest.importorskip("tilelang", reason="requires the megatron extra")
 # Runs in the CPU megatron job (`-m megatron`); without the marker that job deselects it.
 pytestmark = pytest.mark.megatron
 
-# Without a GPU TileLang cannot detect an architecture, so the target names one. sm_90a is the H100.
-COMPILE_A_KERNEL = textwrap.dedent(
+
+def test_wheel_nvcc_accepts_the_cuda_runtime_headers(tmp_path):
+    """Preprocess a cccl header with the nvcc TileLang falls back to.
+
+    cccl's check is an ``#error``, so preprocessing evaluates it. A full compile would also parse the host's C library
+    headers, which CUDA 13.0's own headers conflict with on newer distributions.
     """
-    import tilelang
-    import tilelang.language as T
-
-    @T.prim_func
-    def add_one(A: T.Tensor((1024,), "float32"), B: T.Tensor((1024,), "float32")):
-        with T.Kernel(T.ceildiv(1024, 128), threads=128) as bx:
-            for i in T.Parallel(128):
-                B[bx * 128 + i] = A[bx * 128 + i] + 1.0
-
-    tilelang.compile(add_one, target={"kind": "cuda", "arch": "sm_90a"})
-    """
-)
-
-
-def test_tilelang_compiles_with_the_cuda_wheels(tmp_path):
-    """TileLang resolves its CUDA toolkit at import, so the compile runs in a subprocess that has only the wheels."""
     env = {name: value for name, value in os.environ.items() if name not in ("CUDA_HOME", "CUDA_PATH")}
     # TileLang prefers a CUDA toolkit on PATH over the wheels.
     path_dirs = env.get("PATH", "").split(os.pathsep)
     env["PATH"] = os.pathsep.join(d for d in path_dirs if not os.path.exists(os.path.join(d, "nvcc")))
-    # A kernel cached by an earlier run is returned without compiling.
-    env["TILELANG_CACHE_DIR"] = str(tmp_path / "tilelang-cache")
+    # TileLang resolves its CUDA toolkit at import, from the environment.
+    resolved = subprocess.run(
+        [sys.executable, "-c", "from tilelang import env; print(env.CUDA_HOME)"],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert resolved.returncode == 0, resolved.stderr[-2000:]
+    cuda_home = resolved.stdout.strip().splitlines()[-1]
+    assert os.path.join("nvidia", "cu13") in cuda_home, f"TileLang did not fall back to the CUDA wheels: {cuda_home}"
 
-    # TileLang parses the kernel from its source file, so the script cannot be passed with `-c`.
-    script = tmp_path / "compile_a_kernel.py"
-    script.write_text(COMPILE_A_KERNEL)
+    # TileLang's kernel templates include this header.
+    source = tmp_path / "check.cu"
+    source.write_text("#include <cuda/std/limits>\n")
+    nvcc = os.path.join(cuda_home, "bin", "nvcc")
+    result = subprocess.run([nvcc, "-E", str(source)], env=env, capture_output=True, text=True)
 
-    result = subprocess.run([sys.executable, str(script)], env=env, capture_output=True, text=True)
-
-    assert result.returncode == 0, _compiler_errors(result.stderr)
-
-
-def _compiler_errors(stderr: str) -> str:
-    """The compiler's error lines and the nvcc command. The full output also holds the kernel source and warnings."""
-    lines = stderr.splitlines()
-    errors = [line for line in lines if "error" in line.lower() and "warning" not in line.lower()]
-    command = [line for line in lines if line.startswith("Command: ")]
-    return "\n".join(errors[:20] + command[-1:]) or stderr[-3000:]
+    errors = [line for line in result.stderr.splitlines() if "error" in line.lower()]
+    assert result.returncode == 0, "\n".join(errors[:10]) or result.stderr[-2000:]
