@@ -4,7 +4,17 @@ import os
 from collections import defaultdict
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple, TypedDict, Union
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    Optional,
+    Tuple,
+    TypedDict,
+    Union,
+)
 
 import numpy as np
 import ray
@@ -970,3 +980,22 @@ def build_dataloader(
         logger.info(f"Validation set size: {len(dataloader)}")
 
     return dataloader
+
+
+def iter_restored_pass(dataloader: StatefulDataLoader) -> Iterator[Any]:
+    """Iterate a dataloader for the first time after its state was restored from a checkpoint.
+
+    Yields the batches that were left in the epoch when the checkpoint was saved. If the checkpoint
+    was saved on the last batch of an epoch, none are left, and the batches of the next epoch are
+    yielded instead.
+
+    Args:
+        dataloader: A dataloader whose state was loaded with ``load_state_dict`` and that has not
+            been iterated since.
+    """
+    yielded = False
+    for batch in dataloader:
+        yielded = True
+        yield batch
+    if not yielded:
+        yield from dataloader
