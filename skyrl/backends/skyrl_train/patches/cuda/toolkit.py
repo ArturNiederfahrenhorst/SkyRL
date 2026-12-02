@@ -2,19 +2,15 @@
 
 TileLang (fla's GatedDeltaNet backward, megatron-core's DSA kernels, vLLM's mHC kernels), flashinfer's JIT and
 torch's extension builder compile CUDA code at run time with ``nvcc``. Each looks for a toolkit in its own order
-(``CUDA_HOME``, an ``nvcc`` on ``PATH``, the ``nvidia-cuda-nvcc`` wheel, ``/usr/local/cuda``), so the toolkit they
-find depends on how the process was started. A container's ``PATH`` holds the image's toolkit for processes the
-platform starts but not for an SSH session, and a Ray cluster started from one hands that ``PATH`` to its workers.
+(``CUDA_HOME`` or ``CUDA_PATH``, an ``nvcc`` on ``PATH``, the ``nvidia-cuda-nvcc`` wheel, ``/usr/local/cuda``), so
+without ``CUDA_HOME`` the toolkit they find depends on the ``PATH`` the process was started with, which differs
+between a platform-started process and an SSH session in the same container.
 
-``CUDA_HOME`` is the first place all of them look. ``pin_cuda_home`` sets it once per process to the newest
-toolkit under ``/usr/local/cuda-<major>.<minor>`` with the major of the installed CUDA runtime wheels; the SkyRL
-images install a compile toolkit there. A ``CUDA_HOME`` or ``CUDA_PATH`` that is already set is the user's choice
-and stays. With no such toolkit nothing is set and each tool falls back as before: TileLang to the
+``pin_cuda_home`` sets ``CUDA_HOME`` once per process to the newest toolkit under
+``/usr/local/cuda-<major>.<minor>`` whose major is that of the installed CUDA runtime wheels; the SkyRL images
+install a compile toolkit there. A ``CUDA_HOME`` or ``CUDA_PATH`` that is already set is the user's choice and
+stays. With no such toolkit nothing is set and each tool falls back to its own order: TileLang to the
 ``nvidia-cuda-nvcc`` wheel, which ``pyproject.toml`` holds at the runtime wheels' CUDA release.
-
-``skyrl.backends.skyrl_train`` calls ``pin_cuda_home`` on package import: in the driver, which forwards
-``CUDA_HOME`` to the Ray actors, in trainer workers, and in the inference engine actors, whose vLLM processes
-inherit it.
 """
 
 import importlib.metadata
@@ -27,8 +23,7 @@ _TOOLKIT_DIR = re.compile(r"^cuda-(\d+)\.(\d+)$")
 _NVCC_RELEASE = re.compile(r"release (\d+)\.(\d+)")
 
 # megatron-core's TileLang SparseMLA kernel returns wrong values on B200 when CUDA 13.0's nvcc compiles it
-# (4 of the 20 cases of tests/backends/skyrl_train/gpu/gpu_ci/patches/megatron/test_sparse_mla_nope.py);
-# CUDA 13.3's nvcc compiles all of them correctly.
+# (tests/backends/skyrl_train/gpu/gpu_ci/patches/megatron/test_sparse_mla_nope.py); CUDA 13.3's compiles it correctly.
 BLACKWELL_MIN_NVCC_RELEASE = (13, 3)
 
 

@@ -881,6 +881,8 @@ class MegatronWorker:
         # dense O(L^2) softmax. Delete along with the patch module once the megatron-core pin
         # includes NVIDIA/Megatron-LM#7617.
         patch_sparse_mla_nope()
+
+        # Fail before the first forward compiles the TileLang DSA kernels with a toolkit that miscompiles them.
         require_blackwell_tilelang_dsa_toolkit(self.provider)
 
         # Give the Qwen3-VL ViT the language model's attention backend; megatron-core
