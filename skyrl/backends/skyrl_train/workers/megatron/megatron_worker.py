@@ -55,6 +55,7 @@ from skyrl.backends.skyrl_train.distributed.megatron.packing_utils import (
 )
 from skyrl.backends.skyrl_train.distributed.megatron.quantization_utils import (
     fp8_exclude_recipe,
+    is_blackwell_or_newer,
     is_fp8_enabled,
     reject_stage_local_layer_patterns,
     resolve_auto_fp8_recipe,
@@ -64,6 +65,10 @@ from skyrl.backends.skyrl_train.distributed.megatron.quantization_utils import (
 )
 from skyrl.backends.skyrl_train.inference_servers.remote_inference_client import (
     SKYRL_LORA_ADAPTER_NAME,
+)
+from skyrl.backends.skyrl_train.patches.cuda.toolkit import (
+    BLACKWELL_MIN_NVCC_RELEASE,
+    require_nvcc_release,
 )
 from skyrl.backends.skyrl_train.patches.megatron.patch_clip_grads_mixed_dtype import (
     apply_clip_grads_mixed_dtype_patch,
@@ -202,6 +207,24 @@ _UNSUPPORTED_RECOMPUTE_MODULES = {
     # megatron-core's DSv4HybridAttention (DeepSeek-V4 / V4.1) asserts checkpoint_core_attention is off.
     "dsv4_hybrid": {"core_attn"},
 }
+
+
+def require_blackwell_tilelang_dsa_toolkit(provider) -> None:
+    """Raise when Blackwell would compile megatron-core's TileLang DSA kernels with too old a CUDA toolkit."""
+    uses_tilelang = (
+        getattr(provider, "dsa_kernel_backend", None) == "tilelang"
+        or os.environ.get("SKYRL_DSA_INDEXER_BACKEND") == "tilelang"
+    )
+    if not uses_tilelang or not is_blackwell_or_newer():
+        return
+    # The toolkit TileLang resolved, whether from CUDA_HOME or from its own fallbacks.
+    from tilelang import env as tilelang_env
+
+    require_nvcc_release(
+        tilelang_env.CUDA_HOME,
+        BLACKWELL_MIN_NVCC_RELEASE,
+        "dsa_kernel_backend='tilelang' (or SKYRL_DSA_INDEXER_BACKEND=tilelang) on Blackwell",
+    )
 
 
 def drop_unsupported_recompute_modules(provider) -> None:
@@ -858,6 +881,7 @@ class MegatronWorker:
         # dense O(L^2) softmax. Delete along with the patch module once the megatron-core pin
         # includes NVIDIA/Megatron-LM#7617.
         patch_sparse_mla_nope()
+        require_blackwell_tilelang_dsa_toolkit(self.provider)
 
         # Give the Qwen3-VL ViT the language model's attention backend; megatron-core
         # now asserts NVTE_* attention env vars agree across all models in a process.
