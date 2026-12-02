@@ -1195,10 +1195,11 @@ def prepare_runtime_environment(cfg: SkyRLTrainConfig) -> dict[str, str]:
     if annotation_cfg.enabled and (token := os.environ.get(annotation_cfg.token_env_var)):
         env_vars[annotation_cfg.token_env_var] = token
 
-    # TileLang JITs kernels by shelling out to nvcc. It takes the CUDA toolkit from CUDA_HOME, ahead
-    # of an nvcc on PATH and of the pip CUDA wheels (site-packages/nvidia/cu13). Workers are
-    # re-exec'd through the runtime env, so a plain driver export does not reach them; forward it
-    # here for both trainer and engine actors.
+    # The CUDA toolkit the JIT compilers take their nvcc from (TileLang, flashinfer, torch's extension
+    # builder): the user's CUDA_HOME, or the one pin_cuda_home chose when skyrl.backends.skyrl_train
+    # was imported (patches/cuda/toolkit.py). Workers are re-exec'd through the runtime env, so a
+    # plain driver export does not reach them; forward it so trainer and engine actors compile with
+    # the driver's toolkit.
     if os.environ.get("CUDA_HOME"):
         env_vars["CUDA_HOME"] = os.environ["CUDA_HOME"]
 
