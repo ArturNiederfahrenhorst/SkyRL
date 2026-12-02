@@ -1,3 +1,4 @@
+import itertools
 import json
 import math
 import os
@@ -982,21 +983,26 @@ def build_dataloader(
     return dataloader
 
 
-def iter_restored_pass(dataloader: StatefulDataLoader) -> Iterator[Any]:
-    """Iterate a dataloader for the first time after its state was restored from a checkpoint.
+_NO_BATCH = object()
+
+
+def restored_pass_batches(dataloader: StatefulDataLoader) -> Optional[Iterator[Any]]:
+    """Open the pass of a dataloader whose state was just restored from a checkpoint.
+
+    Reads one batch ahead to find out whether the pass has any left, so call it only when the
+    batches will be trained on.
 
     Args:
         dataloader: A dataloader whose state was loaded with ``load_state_dict`` and that has not
             been iterated since.
 
-    Yields:
-        The batches that were left in the epoch when the checkpoint was saved. If the checkpoint
-        was saved on the last batch of an epoch, none are left, and the batches of the next epoch
-        are yielded instead.
+    Returns:
+        An iterator over the batches that were left in the pass when the checkpoint was saved, or
+        ``None`` when none were left, as in a checkpoint saved on the last batch of an epoch. The
+        next iteration of the dataloader then starts a new pass.
     """
-    yielded = False
-    for batch in dataloader:
-        yielded = True
-        yield batch
-    if not yielded:
-        yield from dataloader
+    batches = iter(dataloader)
+    first = next(batches, _NO_BATCH)
+    if first is _NO_BATCH:
+        return None
+    return itertools.chain([first], batches)

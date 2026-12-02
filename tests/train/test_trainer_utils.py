@@ -28,7 +28,7 @@ from skyrl.train.utils.trainer_utils import (
     handle_dynamic_sampling,
     handle_filter_sampling,
     handle_replace_sampling,
-    iter_restored_pass,
+    restored_pass_batches,
     run_on_each_node,
     sanitize_data_source,
     validate_consistency_for_latest_checkpoint,
@@ -978,11 +978,11 @@ def test_build_dataloader_worker_config(
 
 
 @pytest.mark.parametrize("batches_before_save", [1, 4], ids=["mid-pass", "on-the-last-batch"])
-def test_iter_restored_pass(dummy_config, batches_before_save):
-    """A restored dataloader yields the rest of its pass, or the next pass when none is left.
+def test_restored_pass_batches(dummy_config, batches_before_save):
+    """A restored dataloader gives the rest of its pass, or None when no batch is left.
 
     A state saved mid-pass continues that pass. A state saved on the last batch of a pass has no
-    batches left, so the pass after it is yielded.
+    batches left, and the next iteration of the dataloader is a full new pass.
     """
     dummy_config.trainer.train_batch_size = 2
     dataset = MultiItemDataset(size=8)
@@ -996,12 +996,13 @@ def test_iter_restored_pass(dummy_config, batches_before_save):
 
     restored = build_dataloader(dummy_config, dataset, is_train=True)
     restored.load_state_dict(state)
-    resumed = list(iter_restored_pass(restored))
+    batches = restored_pass_batches(restored)
 
     if rest_of_pass:
-        assert resumed == rest_of_pass
+        assert list(batches) == rest_of_pass
     else:
-        assert sorted(itertools.chain.from_iterable(resumed)) == sorted(dataset.data)
+        assert batches is None
+        assert sorted(itertools.chain.from_iterable(restored)) == sorted(dataset.data)
 
 
 def test_validate_generator_output_invalid_rewards():

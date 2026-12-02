@@ -74,7 +74,7 @@ from skyrl.train.utils.trainer_utils import (
     GLOBAL_STEP_PREFIX,
     cleanup_old_checkpoints,
     extract_step_from_path,
-    iter_restored_pass,
+    restored_pass_batches,
     validate_consistency_for_latest_checkpoint,
 )
 from skyrl.train.utils.utils import ResolvedPlacementGroup, Timer
@@ -2023,12 +2023,14 @@ class SFTTrainer:
         # run in one pass therefore never re-create the iterator, preserving
         # their state across the (conceptual) epoch boundaries.
         #
-        # The first pass after a restore has no batches left when the checkpoint was saved on
-        # the last batch of an epoch; `iter_restored_pass` then yields the next pass.
+        # A restored pass has no batches left when the checkpoint was saved on the last batch of
+        # an epoch. Training then starts on the next pass, without counting another epoch end.
+        data_iter = None
         if self._train_dataloader_state_restored:
             self._train_dataloader_state_restored = False
-            data_iter = iter_restored_pass(self.train_dataloader)
-        else:
+            if self.global_step <= num_steps:
+                data_iter = restored_pass_batches(self.train_dataloader)
+        if data_iter is None:
             data_iter = iter(self.train_dataloader)
 
         collate_ahead_enabled = self.sft_cfg.async_batch_collation
