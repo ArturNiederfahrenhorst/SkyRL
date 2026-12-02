@@ -64,6 +64,7 @@ but it would not be under fully-async training.
 | Advantage, aggregation | GRPO without std normalization (mean-centered), `token_mean` | Tmax |
 | Zero-variance groups | masked (`zero_variance_filter=true`) | Tmax |
 | LM head | logits in fp32 in the trainer and in vLLM (`FP32_HEAD=1`) | Tmax |
+| GatedDeltaNet prefill in vLLM | the fla-derived Triton kernels (`GDN_PREFILL=triton`), the family the trainer runs | Tmax |
 | Sampling | temperature 1.0, top-p 1.0, no top-k (64 with `CENTER=1`) | Tmax |
 | Context | 64k total, 16k per reply, 64 model calls per trial | Tmax |
 
@@ -82,6 +83,17 @@ synchronous, zero-variance groups are only dropped, and the weight is uncapped.
 full weights). `CENTER=1` turns on sample-support replay and score centering. The two are independent switches,
 so the four combinations can be compared on the same tasks (same `SEED`); see the
 [off-policy correction guide](../../../../docs/content/docs/algorithms/off_policy_correction.mdx) for the metrics.
+
+## Several nodes, and Blackwell
+
+By default the script starts its own Ray cluster on the node it runs on. On a multi-node cluster, such as an Anyscale
+workspace with a CPU head and GPU workers, run it on the head with `RAY_CLUSTER=existing NUM_NODES=<n>
+NUM_GPUS=<GPUs per node>`: it attaches to the running cluster, and the trainer and the vLLM engines span the nodes.
+SkyRL forwards the Daytona and W&B keys, `CUDA_HOME` and `FLA_TILELANG` to the workers, which don't inherit the
+head's environment.
+
+On Blackwell (B200), set `FLA_TILELANG=0`: fla's TileLang GatedDeltaNet backward aborts there, and the Triton
+kernels take over.
 
 ## Models
 

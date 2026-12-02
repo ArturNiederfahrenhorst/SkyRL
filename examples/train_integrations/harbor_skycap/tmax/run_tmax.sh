@@ -44,7 +44,16 @@
 #   RUN_NAME                   the run's name and directory (default tmax-<random>); the same name again resumes it
 #   OUTPUT_ROOT                where run directories go (default /mnt/cluster_storage/tmax/runs when it exists,
 #                              else /tmp/tmax/runs)
-#   NUM_GPUS, NUM_ENGINES, TP_SIZE   GPUs, vLLM engines and their tensor parallelism (default 2, 2, 1)
+#   NUM_NODES                  nodes the trainer and the vLLM engines span (default 1)
+#   NUM_GPUS, NUM_ENGINES, TP_SIZE   GPUs per node, vLLM engines in all and their tensor parallelism (default 2,
+#                              NUM_NODES x NUM_GPUS / TP_SIZE, 1)
+#   RAY_CLUSTER=local|existing local (default): a fresh Ray cluster on this node. existing: the running cluster at
+#                              RAY_ADDRESS (default auto), e.g. a multi-node workspace whose head has no GPU
+#   GDN_PREFILL                vLLM's GatedDeltaNet prefill kernel (default triton, as Tmax: the fla-derived Triton
+#                              kernels, the family the trainer runs; auto lets vLLM pick FlashInfer's on Hopper and
+#                              Blackwell)
+#   FLA_TILELANG               fla's GatedDeltaNet backward on TileLang (SkyRL's default 1, for Hopper). Set 0 on
+#                              Blackwell (B200), where the TileLang backward aborts; SkyRL forwards it to the workers
 #   MEGATRON_TP, MEGATRON_PP   Megatron parallelism (default 1, 1; tensor parallelism 2 for full fine-tuning on 2 or
 #                              more GPUs: Qwen3.5-4B at 64k runs out of memory on 2 H100s at 1, once Adam's state
 #                              is resident from the second step on)
@@ -104,9 +113,12 @@ EVAL_TRIALS="${EVAL_TRIALS:-1}"
 EVAL_INTERVAL="${EVAL_INTERVAL:-$STEPS}"
 CKPT_INTERVAL="${CKPT_INTERVAL:-8}"
 MAX_CKPTS="${MAX_CKPTS:-2}"
+NUM_NODES="${NUM_NODES:-1}"
 NUM_GPUS="${NUM_GPUS:-2}"
-NUM_ENGINES="${NUM_ENGINES:-2}"
 TP_SIZE="${TP_SIZE:-1}"
+NUM_ENGINES="${NUM_ENGINES:-$((NUM_NODES * NUM_GPUS / TP_SIZE))}"
+RAY_CLUSTER="${RAY_CLUSTER:-local}"
+GDN_PREFILL="${GDN_PREFILL:-triton}"
 MEGATRON_TP="${MEGATRON_TP:-$([[ "$LORA_RANK" == 0 && "$NUM_GPUS" -ge 2 ]] && echo 2 || echo 1)}"
 MEGATRON_PP="${MEGATRON_PP:-1}"
 GPU_MEMORY_UTILIZATION="${GPU_MEMORY_UTILIZATION:-0.6}"
@@ -197,6 +209,9 @@ case "$FP32_HEAD" in
      ) ;;
   *) echo "FP32_HEAD must be 0 or 1, got $FP32_HEAD" >&2; exit 1 ;;
 esac
+# vLLM reads the GatedDeltaNet prefill kernel from additional_config; SkyRL merges its own keys into it.
+[[ "$GDN_PREFILL" == auto ]] ||
+  SWITCH_ARGS+=(generator.inference_engine.engine_init_kwargs.additional_config.gdn_prefill_backend="$GDN_PREFILL")
 if [[ "$EVAL_TRIALS" == 0 ]]; then
   EVAL_ARGS=(trainer.eval_interval=-1 trainer.eval_before_train=false)
 else
@@ -226,12 +241,20 @@ fi
 export CUDA_HOME="${CUDA_HOME:-/usr/local/cuda}"
 [[ -x "$CUDA_HOME/bin/nvcc" ]] || { echo "no nvcc at $CUDA_HOME/bin/nvcc: set CUDA_HOME to a CUDA toolkit" >&2; exit 1; }
 
-# A fresh local Ray cluster. Workspaces (Anyscale) export Ray event settings a local cluster can't serve:
-# it segfaults in the event aggregator about a second after ray.init.
-export RAY_ADDRESS=local
-export RAY_enable_ray_event=0
-export RAY_enable_core_worker_ray_event_to_aggregator=0
-echo "==> $RUN_NAME in $RUN_DIR: $MODEL ($([[ "$LORA_RANK" == 0 ]] && echo "full fine-tuning" || echo "LoRA r$LORA_RANK"), LR $LR), $NUM_PROMPTS tasks x $GROUP_SIZE samples, $STEPS steps, FP8=$FP8 CENTER=$CENTER FP32_HEAD=$FP32_HEAD"
+case "$RAY_CLUSTER" in
+  # A fresh local Ray cluster. Workspaces (Anyscale) export Ray event settings a local cluster can't serve:
+  # it segfaults in the event aggregator about a second after ray.init.
+  local)
+    export RAY_ADDRESS=local
+    export RAY_enable_ray_event=0
+    export RAY_enable_core_worker_ray_event_to_aggregator=0 ;;
+  # The running cluster, whose own Ray processes start the workers: they don't inherit this shell's environment,
+  # but SkyRL forwards what they need (DAYTONA_API_KEY, WANDB_API_KEY, CUDA_HOME, FLA_TILELANG).
+  existing) export RAY_ADDRESS="${RAY_ADDRESS:-auto}" ;;
+  *) echo "RAY_CLUSTER must be local or existing, got $RAY_CLUSTER" >&2; exit 1 ;;
+esac
+echo "==> $RUN_NAME in $RUN_DIR: $MODEL ($([[ "$LORA_RANK" == 0 ]] && echo "full fine-tuning" || echo "LoRA r$LORA_RANK"), LR $LR), $NUM_PROMPTS tasks x $GROUP_SIZE samples, $STEPS steps, FP8=$FP8 CENTER=$CENTER FP32_HEAD=$FP32_HEAD GDN_PREFILL=$GDN_PREFILL"
+echo "==> $NUM_NODES node(s) x $NUM_GPUS GPUs, $NUM_ENGINES vLLM engines (TP $TP_SIZE), Megatron TP $MEGATRON_TP, Ray cluster: $RAY_CLUSTER"
 echo "==> sandboxes labelled owner=$SANDBOX_OWNER run=$RUN_NAME, at most $MAX_CONCURRENCY at once, deleted after ${SANDBOX_IDLE_MINUTES}m idle"
 
 uv run --isolated --extra megatron --extra harbor --extra skycap "${TMAX_WITH[@]}" \
@@ -316,7 +339,9 @@ uv run --isolated --extra megatron --extra harbor --extra skycap "${TMAX_WITH[@]
   trainer.policy.megatron_config.transformer_config_kwargs.recompute_num_layers=1 \
   trainer.fused_lm_head_logprob=true \
   trainer.placement.colocate_all=true \
+  trainer.placement.policy_num_nodes="$NUM_NODES" \
   trainer.placement.policy_num_gpus_per_node="$NUM_GPUS" \
+  trainer.placement.ref_num_nodes="$NUM_NODES" \
   trainer.placement.ref_num_gpus_per_node="$NUM_GPUS" \
   "${EVAL_ARGS[@]}" \
   "${SWITCH_ARGS[@]}" \
