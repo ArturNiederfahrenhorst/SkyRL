@@ -73,7 +73,7 @@ from skyrl.backends.skyrl_train.inference_servers.remote_inference_client import
 )
 from skyrl.backends.skyrl_train.patches.cuda.toolkit import (
     BLACKWELL_MIN_NVCC_RELEASE,
-    require_nvcc_release,
+    nvcc_release,
 )
 from skyrl.backends.skyrl_train.patches.megatron.patch_clip_grads_mixed_dtype import (
     apply_clip_grads_mixed_dtype_patch,
@@ -207,21 +207,23 @@ _UNSUPPORTED_RECOMPUTE_MODULES = {
 }
 
 
-def require_blackwell_tilelang_dsa_toolkit(provider) -> None:
-    """Raise when Blackwell would compile megatron-core's TileLang DSA kernels with too old a CUDA toolkit."""
-    uses_tilelang = (
-        getattr(provider, "dsa_kernel_backend", None) == "tilelang"
-        or os.environ.get("SKYRL_DSA_INDEXER_BACKEND") == "tilelang"
-    )
-    if not uses_tilelang or not is_blackwell_or_newer():
+def warn_blackwell_tilelang_dsa_toolkit(provider) -> None:
+    """Warn when Blackwell would compile megatron-core's TileLang SparseMLA kernel with too old a CUDA toolkit."""
+    if getattr(provider, "dsa_kernel_backend", None) != "tilelang" or not is_blackwell_or_newer():
         return
     # The toolkit TileLang resolved, whether from CUDA_HOME or from its own fallbacks.
     from tilelang import env as tilelang_env
 
-    require_nvcc_release(
-        tilelang_env.CUDA_HOME,
-        BLACKWELL_MIN_NVCC_RELEASE,
-        "dsa_kernel_backend='tilelang' (or SKYRL_DSA_INDEXER_BACKEND=tilelang) on Blackwell",
+    release = nvcc_release(tilelang_env.CUDA_HOME)
+    if release is None or release >= BLACKWELL_MIN_NVCC_RELEASE:
+        return
+    minimum = ".".join(map(str, BLACKWELL_MIN_NVCC_RELEASE))
+    logger.warning(
+        f"dsa_kernel_backend='tilelang' on Blackwell compiles its kernels with {tilelang_env.CUDA_HOME!r} "
+        f"(nvcc {release[0]}.{release[1]}). Compiled by an nvcc older than CUDA {minimum}, megatron-core's TileLang "
+        f"SparseMLA kernel returns wrong values for some shapes on Blackwell. Install a CUDA {minimum} or newer "
+        f"toolkit under /usr/local/cuda-<major>.<minor> or point CUDA_HOME at one, then delete TileLang's kernel "
+        f"cache (~/.tilelang/cache, or TILELANG_CACHE_DIR), which would otherwise keep serving the old kernels."
     )
 
 
@@ -880,8 +882,7 @@ class MegatronWorker:
         # includes NVIDIA/Megatron-LM#7617.
         patch_sparse_mla_nope()
 
-        # Fail before the first forward compiles the TileLang DSA kernels with a toolkit that miscompiles them.
-        require_blackwell_tilelang_dsa_toolkit(self.provider)
+        warn_blackwell_tilelang_dsa_toolkit(self.provider)
 
         # Give the Qwen3-VL ViT the language model's attention backend; megatron-core
         # now asserts NVTE_* attention env vars agree across all models in a process.

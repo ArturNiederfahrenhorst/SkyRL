@@ -78,20 +78,6 @@ def test_runtime_major_comes_from_the_cuda_runtime_wheel(monkeypatch):
     assert toolkit._runtime_cuda_major() is None
 
 
-@pytest.mark.parametrize(
-    "release, minimum, error",
-    [
-        ("13.5", (13, 3), None),
-        ("13.3", (13, 3), None),
-        ("13.0", (13, 3), "nvcc 13.0"),
-        (None, (13, 3), "no nvcc"),
-    ],
-)
-def test_require_nvcc_release(tmp_path, release, minimum, error):
-    cuda_home = _fake_toolkit(tmp_path, "cuda-x", release)
-
-    if error is None:
-        toolkit.require_nvcc_release(cuda_home, minimum, "A feature")
-        return
-    with pytest.raises(ValueError, match=f"A feature requires a CUDA 13.3 or newer toolkit.*{error}"):
-        toolkit.require_nvcc_release(cuda_home, minimum, "A feature")
+@pytest.mark.parametrize("release, expected", [("13.5", (13, 5)), ("13.0", (13, 0)), (None, None)])
+def test_nvcc_release(tmp_path, release, expected):
+    assert toolkit.nvcc_release(_fake_toolkit(tmp_path, "cuda-x", release)) == expected

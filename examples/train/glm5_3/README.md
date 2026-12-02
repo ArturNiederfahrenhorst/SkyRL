@@ -47,7 +47,7 @@ and does not fit a B200; FP8 is ~89 GiB/GPU. No `fp8_weight_sync_mode`.
 - `dsa_kernel_backend=tilelang`. The default naive path materializes 32 heads × s² fp32 index
   scores (~10 GiB at 9k tokens). TileLang top-k is identical and SparseMLA fwd+bwd is within 0.3%
   on B200, ~10× less memory. Needs a CUDA 13.3 or newer compile toolkit on B200: SkyRL uses the newest
-  `/usr/local/cuda-<major>.<minor>` or the `CUDA_HOME` you set, and refuses an older `nvcc`.
+  `/usr/local/cuda-<major>.<minor>` or the `CUDA_HOME` you set, and warns about an older `nvcc`.
   (`cudnn` would need `flash_mla`, not installed.)
 - `use_precision_aware_optimizer=true`. With CPU offload the default optimizer still keeps fp32
   master copies on the GPU (~50 GiB/GPU for full FT, ~6–11 GiB for the LoRA runs) while the CPU

@@ -29,11 +29,12 @@ including the B200 MXFP8 rows.
 **The CUDA compile toolkit.** TileLang, flashinfer's JIT and torch's extension builder compile CUDA code
 at run time with `nvcc`. SkyRL points all of them at one toolkit: on package import it sets `CUDA_HOME`
 to the newest `/usr/local/cuda-<major>.<minor>` with the CUDA major of the runtime wheels
-(`skyrl/backends/skyrl_train/patches/cuda/toolkit.py`). The images install `cuda-minimal-build-13-5`
-there (`docker/Dockerfile`, `docker/Dockerfile.megatron`), next to the base image's 13.0 runtime. A torch
-bump to another CUDA major needs a compile toolkit of that major in the images. Keep it at 13.3 or newer:
-on B200, CUDA 13.0's nvcc compiles megatron-core's TileLang SparseMLA kernel into one that returns wrong
-values (`gpu_ci/patches/megatron/test_sparse_mla_nope.py`), and the Megatron worker refuses that pairing.
+(`skyrl/backends/skyrl_train/patches/cuda/toolkit.py`). In the images that is the base image's
+`/usr/local/cuda-13.0`, the toolkit GPU CI already compiles with. A torch bump to another CUDA major needs
+a toolkit of that major in the images. On B200, CUDA 13.0's nvcc compiles megatron-core's TileLang
+SparseMLA kernel into one that returns wrong values for some shapes
+(`gpu_ci/patches/megatron/test_sparse_mla_nope.py`); CUDA 13.3's does not, and the Megatron worker warns
+about that pairing. The images do not carry a 13.3 or newer toolkit yet.
 
 Without a toolkit under `/usr/local`, TileLang falls back to the `nvidia-cuda-nvcc` wheel. torch pins the
 CUDA runtime wheels through `cuda-toolkit` (13.0.3 for torch 2.14.0+cu130), but not the compiler wheels, so

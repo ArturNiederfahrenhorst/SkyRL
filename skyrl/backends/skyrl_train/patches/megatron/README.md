@@ -371,8 +371,7 @@ bypasses the hook.
   for packed inputs), or exposes per-hook backend selection.
 - **Remove:** the module-level `apply_dsa_hybrid_indexer_patch()` call and import in
   `megatron_worker.py`, the `SKYRL_DSA_INDEXER_BACKEND` entry in `prepare_runtime_environment`,
-  the `SKYRL_DSA_INDEXER_BACKEND` branch of `require_blackwell_tilelang_dsa_toolkit` in
-  `megatron_worker.py` with its rows in `test_tilelang_dsa_toolkit.py`, the module, and its CPU test.
+  the module, and its CPU test.
 
 ### `patch_dist_ckpt_exchange_wait.py`: megatron-core fully-parallel checkpoint load
 

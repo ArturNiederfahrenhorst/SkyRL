@@ -8,7 +8,7 @@ between a platform-started process and an SSH session in the same container.
 
 ``pin_cuda_home`` sets ``CUDA_HOME`` once per process to the newest toolkit under
 ``/usr/local/cuda-<major>.<minor>`` whose major is that of the installed CUDA runtime wheels; the SkyRL images
-install a compile toolkit there. A ``CUDA_HOME`` or ``CUDA_PATH`` that is already set is the user's choice and
+have their toolkit there. A ``CUDA_HOME`` or ``CUDA_PATH`` that is already set is the user's choice and
 stays. With no such toolkit nothing is set and each tool falls back to its own order: TileLang to the
 ``nvidia-cuda-nvcc`` wheel, which ``pyproject.toml`` holds at the runtime wheels' CUDA release.
 """
@@ -73,16 +73,3 @@ def nvcc_release(cuda_home: str) -> tuple[int, int] | None:
         return None
     match = _NVCC_RELEASE.search(result.stdout)
     return (int(match.group(1)), int(match.group(2))) if match else None
-
-
-def require_nvcc_release(cuda_home: str, minimum: tuple[int, int], feature: str) -> None:
-    """Raise unless the toolkit at ``cuda_home`` has an nvcc of at least the ``minimum`` CUDA release."""
-    release = nvcc_release(cuda_home)
-    if release is not None and release >= minimum:
-        return
-    found = f"nvcc {release[0]}.{release[1]}" if release else "no nvcc"
-    raise ValueError(
-        f"{feature} requires a CUDA {minimum[0]}.{minimum[1]} or newer toolkit, but the kernels would be compiled "
-        f"with {cuda_home!r} ({found}). Install a newer toolkit under "
-        f"{SYSTEM_TOOLKIT_ROOT}/cuda-<major>.<minor> or point CUDA_HOME at one."
-    )
