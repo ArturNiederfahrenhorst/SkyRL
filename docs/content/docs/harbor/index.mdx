@@ -292,6 +292,10 @@ verifier:
 
 Each Harbor task sets its own sandbox size and agent time limit in its `task.toml`. The config template sets none of the overrides below, so each task runs with its own values; a task that sets no resources gets the sandbox provider's default size.
 
+<Callout type="warn">
+A task whose `task.toml` sets no `[agent] timeout_sec` runs without an agent time limit: a stuck trial never raises `AgentTimeoutError`, and the training step waits for it. Set `agent.override_timeout_sec` when a dataset may contain such tasks.
+</Callout>
+
 Setting an override replaces the task's value for **every** task of the run, in training and in evaluation:
 
 | Override | Replaces in `task.toml` |

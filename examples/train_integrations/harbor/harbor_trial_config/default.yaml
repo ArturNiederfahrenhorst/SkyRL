@@ -31,7 +31,8 @@ agent:
   name: terminus-2
 
   # Agent time limit in seconds; a trial that exceeds it raises an AgentTimeoutError.
-  # Unset, each task's own `[agent] timeout_sec` applies. Setting it replaces that value for every task.
+  # Unset, each task's own `[agent] timeout_sec` applies, and a task that sets none runs without an
+  # agent time limit. Setting it replaces that value for every task.
   # override_timeout_sec: 1200
 
   # Agent-specific settings passed to the agent constructor
