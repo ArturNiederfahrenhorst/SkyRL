@@ -87,12 +87,13 @@ inference engine are separate processes with separate allocators:
 
 See [`TrainerConfig.use_expandable_segments`](/docs/api-ref/skyrl/config) for details.
 
-## `CUDA compiler and CUDA toolkit headers are incompatible`
+## Errors from kernels compiled at run time (`nvcc`)
 
-TileLang compiles some kernels at run time with `nvcc`: fla's GatedDeltaNet backward for Qwen3.5 and Qwen3.6 on Hopper, megatron-core's `dsa_kernel_backend=tilelang` kernels, and vLLM's mHC kernels for GLM-5.3-Flash. It takes the CUDA toolkit from `CUDA_HOME` (or `CUDA_PATH`), then from an `nvcc` on `PATH`, then from the `nvidia-cuda-nvcc` wheel. This error means the `nvcc` it found and the CUDA headers next to it belong to different CUDA releases.
+Some kernels are compiled with `nvcc` at run time: fla's GatedDeltaNet backward for Qwen3.5 and Qwen3.6 on Hopper, megatron-core's `dsa_kernel_backend=tilelang` kernels, vLLM's mHC kernels for GLM-5.3-Flash, and flashinfer kernels that are not pre-built. SkyRL points all of them at one CUDA toolkit by setting `CUDA_HOME`: the newest `/usr/local/cuda-<major>.<minor>` that has an `nvcc` (the SkyRL images install one), unless you set `CUDA_HOME` yourself. It forwards `CUDA_HOME` to the trainer and inference engine actors. Without such a toolkit, TileLang falls back to the `nvidia-cuda-nvcc` wheel.
 
-- SkyRL's `uv.lock` holds the wheel's compiler at the CUDA release of the runtime wheels. An environment that was not installed from the lock can end up with a newer `nvidia-cuda-nvcc`; reinstall it with `uv sync` or `uv run --isolated`. If you depend on SkyRL as a library, copy `constraint-dependencies` from SkyRL's `pyproject.toml` (see [Using SkyRL as a Library](../getting-started/library)).
-- Or point `CUDA_HOME` at a complete CUDA toolkit of one release, for example `export CUDA_HOME=/usr/local/cuda`. SkyRL forwards `CUDA_HOME` to the trainer and inference engine actors.
+- **`CUDA compiler and CUDA toolkit headers are incompatible`:** the `nvcc` in use and the CUDA headers next to it belong to different CUDA releases. With the wheels this means the environment was not installed from SkyRL's `uv.lock`, which holds the compiler wheels at the release of the runtime wheels; reinstall with `uv sync` or `uv run --isolated`. If you depend on SkyRL as a library, copy `constraint-dependencies` from SkyRL's `pyproject.toml` (see [Using SkyRL as a Library](../getting-started/library)).
+- **`... on Blackwell requires a CUDA 13.3 or newer toolkit`:** compiled by CUDA 13.0's `nvcc`, megatron-core's TileLang SparseMLA kernel returns wrong values on B200. Install a newer toolkit under `/usr/local/cuda-<major>.<minor>` or point `CUDA_HOME` at one.
+- **`exception specification is incompatible with that of previous function "rsqrt"`:** CUDA 13.0's `nvcc` cannot compile against the C library of newer distributions such as Ubuntu 26.04. A CUDA 13.3 or newer toolkit can.
 
 ## Memory leaks during training with code that uses `multiprocessing`
 
