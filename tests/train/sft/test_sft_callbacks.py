@@ -1,6 +1,6 @@
 """CPU test: callbacks fire end-to-end during an SFTTrainer training run.
 
-Runs 2 training steps (1 epoch over a 2-example dummy dataset) with three
+The callback test runs 2 training steps (1 epoch over a 2-example dummy dataset) with three
 callbacks registered:
   * RecorderCallback — snapshots every event with the relevant CallbackInput
     fields, used for sequence + payload assertions.
@@ -151,8 +151,8 @@ def _build_test_sft_config() -> SFTConfig:
 def _dummy_tokenized() -> list[dict]:
     """Two synthetic examples (10 input tokens, 4 response tokens each).
 
-    With ``batch_size=1`` and ``num_steps=2`` we get one epoch with two
-    distinct steps and an epoch boundary right after step 2.
+    With ``batch_size=1`` an epoch is two distinct steps, with an epoch
+    boundary right after every second step.
     """
     example = {
         "input_ids": [10, 20, 30, 40, 50, 60, 70, 80, 90, 100],
@@ -274,11 +274,11 @@ def test_callbacks_fire_during_sft_training(monkeypatch, mock_dispatch):
 
 @pytest.mark.parametrize("relaunch_step", [1, 2, 4], ids=["mid-epoch", "epoch-end", "last-epoch-end"])
 def test_relaunch_from_checkpoint_keeps_the_epoch_numbers(monkeypatch, mock_dispatch, tmp_path, relaunch_step):
-    """A run relaunched from a checkpoint trains the steps that were left under the epoch numbers
-    of the uninterrupted run, and opens each of those epochs once.
+    """A run relaunched from a checkpoint keeps the epoch numbers of the uninterrupted run.
 
-    3 epochs of 2 steps. The checkpoints of steps 2 and 4 are saved on the last batch of an epoch,
-    so the dataloader state in them has no batches left.
+    It trains the steps that were left and opens each of their epochs once. 3 epochs of 2 steps.
+    The checkpoints of steps 2 and 4 are saved on the last batch of an epoch, so the dataloader
+    state in them has no batches left.
     """
 
     def run(resume_from=None):
@@ -286,8 +286,8 @@ def test_relaunch_from_checkpoint_keeps_the_epoch_numbers(monkeypatch, mock_disp
         cfg.num_steps = None
         cfg.num_epochs = 3
         cfg.ckpt_interval = 1
-        cfg.ckpt_path = str(tmp_path / ("relaunch" if resume_from else "first"))
-        if resume_from:
+        cfg.ckpt_path = str(tmp_path / ("first" if resume_from is None else "relaunch"))
+        if resume_from is not None:
             cfg.resume_from = str(tmp_path / "first" / f"global_step_{resume_from}")
         recorder = RecorderCallback()
         trainer = SFTTrainer(cfg, skyrl_cfg=build_skyrl_config_for_sft(cfg), callbacks=[recorder])

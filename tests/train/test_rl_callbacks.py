@@ -1,6 +1,6 @@
 """CPU tests: callbacks fire end-to-end during RayPPOTrainer and FullyAsyncRayPPOTrainer training runs.
 
-Each run is 2 training steps (1 epoch over a 4-example dummy dataset, train_batch_size=2)
+The callback tests run 2 training steps (1 epoch over a 4-example dummy dataset, train_batch_size=2)
 with three callbacks registered:
   * RecorderCallback — snapshots every event for sequence + payload assertions.
   * ForceEvaluateAtStep — sets ``control.should_evaluate = True`` on the
@@ -182,8 +182,11 @@ def _build_test_cfg():
 # TODO (sumanthrh): See if heavy mocking in this helper can be reduced
 # Currently there isn't a better option due to the number of worker-related training methods
 def _build_mocked_trainer(cfg, monkeypatch, callbacks) -> RayPPOTrainer:
-    """A RayPPOTrainer over a 4-example dataset (2 batches per epoch) whose generation and worker
-    calls are mocked, so ``train()`` only exercises the trainer's own orchestration."""
+    """Build a RayPPOTrainer whose generation and worker calls are mocked.
+
+    ``train()`` then only exercises the trainer's own orchestration. The dataset has 4 examples,
+    which is 2 steps per epoch.
+    """
     tokenizer = MagicMock()
     tokenizer.pad_token_id = 0
     tokenizer.eos_token_id = 2
@@ -191,7 +194,7 @@ def _build_mocked_trainer(cfg, monkeypatch, callbacks) -> RayPPOTrainer:
         cfg=cfg,
         tracker=MagicMock(),
         tokenizer=tokenizer,
-        # train_batch_size=2 (from example_dummy_config) -> 4 examples gives 2 batches = 2 steps.
+        # train_batch_size=2 (from example_dummy_config) -> 4 examples gives 2 batches per epoch.
         train_dataset=DummyDataset(size=4),
         eval_dataset=DummyDataset(size=2),
         inference_engine_client=None,
@@ -404,11 +407,11 @@ def test_step_in_flight_at_epoch_boundary_is_abandoned_cleanly(monkeypatch):
 
 @pytest.mark.parametrize("relaunch_step", [1, 2, 4], ids=["mid-epoch", "epoch-end", "last-epoch-end"])
 def test_relaunch_from_checkpoint_trains_the_remaining_steps(monkeypatch, tmp_path, relaunch_step):
-    """A run relaunched from a checkpoint trains the steps that were left, under the epoch numbers
-    of the uninterrupted run, and ends with the final evaluation.
+    """A run relaunched from a checkpoint trains the steps that were left.
 
-    3 epochs of 2 steps. The checkpoints of steps 2 and 4 are saved on the last batch of an epoch,
-    so the dataloader state in them has no batches left.
+    They run under the epoch numbers of the uninterrupted run, and the run ends with the final
+    evaluation. 3 epochs of 2 steps. The checkpoints of steps 2 and 4 are saved on the last batch
+    of an epoch, so the dataloader state in them has no batches left.
     """
 
     def run(resume_from=None):
@@ -416,8 +419,8 @@ def test_relaunch_from_checkpoint_trains_the_remaining_steps(monkeypatch, tmp_pa
         cfg.trainer.epochs = 3
         cfg.trainer.eval_interval = 100
         cfg.trainer.ckpt_interval = 1
-        cfg.trainer.ckpt_path = str(tmp_path / ("relaunch" if resume_from else "first"))
-        if resume_from:
+        cfg.trainer.ckpt_path = str(tmp_path / ("first" if resume_from is None else "relaunch"))
+        if resume_from is not None:
             cfg.trainer.resume_mode = "from_path"
             cfg.trainer.resume_path = str(tmp_path / "first" / f"global_step_{resume_from}")
         recorder, trained_prompts = RecorderCallback(), []
@@ -432,10 +435,9 @@ def test_relaunch_from_checkpoint_trains_the_remaining_steps(monkeypatch, tmp_pa
 
         monkeypatch.setattr("skyrl.train.trainer.prepare_generator_input", _record_prompts)
         asyncio.run(trainer.train())
-        events = {name: [snap for event, snap in recorder.events if event == name] for name, _ in recorder.events}
-        steps = [(snap["global_step"], snap["epoch"]) for snap in events.get("on_step_end", [])]
-        evals = [snap["global_step"] for snap in events.get("on_eval_end", [])]
-        epoch_starts = [snap["epoch"] for snap in events.get("on_epoch_start", [])]
+        steps = [(snap["global_step"], snap["epoch"]) for name, snap in recorder.events if name == "on_step_end"]
+        evals = [snap["global_step"] for name, snap in recorder.events if name == "on_eval_end"]
+        epoch_starts = [snap["epoch"] for name, snap in recorder.events if name == "on_epoch_start"]
         return steps, evals, epoch_starts, trained_prompts
 
     full_steps, _, _, full_prompts = run()

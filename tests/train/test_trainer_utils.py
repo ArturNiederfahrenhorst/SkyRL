@@ -3,6 +3,7 @@ uv run --isolated --extra dev pytest tests/train/test_trainer_utils.py
 """
 
 import copy
+import itertools
 import json
 import os
 import re
@@ -978,8 +979,11 @@ def test_build_dataloader_worker_config(
 
 @pytest.mark.parametrize("batches_before_save", [1, 4], ids=["mid-pass", "on-the-last-batch"])
 def test_iter_restored_pass(dummy_config, batches_before_save):
-    """A state saved mid-pass continues that pass. A state saved on the last batch of a pass has no
-    batches left, so the pass after it is yielded."""
+    """A restored dataloader yields the rest of its pass, or the next pass when none is left.
+
+    A state saved mid-pass continues that pass. A state saved on the last batch of a pass has no
+    batches left, so the pass after it is yielded.
+    """
     dummy_config.trainer.train_batch_size = 2
     dataset = MultiItemDataset(size=8)
 
@@ -997,7 +1001,7 @@ def test_iter_restored_pass(dummy_config, batches_before_save):
     if rest_of_pass:
         assert resumed == rest_of_pass
     else:
-        assert sorted(item for batch in resumed for item in batch) == sorted(dataset.data)
+        assert sorted(itertools.chain.from_iterable(resumed)) == sorted(dataset.data)
 
 
 def test_validate_generator_output_invalid_rewards():
