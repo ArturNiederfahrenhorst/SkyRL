@@ -17,18 +17,3 @@ RUN sudo apt-get update \
 RUN sudo apt update && sudo apt install --fix-broken && sudo apt install -y default-jre-headless openjdk-8-jdk \
     && sudo apt-get clean \
     && sudo rm -rf /var/lib/apt/lists/*
-
-# Restore NVIDIA's CUDA apt repo: the cu130 base has cuda-keyring installed but an empty
-# /etc/apt/sources.list.d/ (see Dockerfile.megatron).
-RUN wget -q https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2204/x86_64/cuda-keyring_1.1-1_all.deb \
-    && sudo dpkg -i --force-confmiss cuda-keyring_1.1-1_all.deb && rm cuda-keyring_1.1-1_all.deb
-
-# A CUDA compile toolkit (nvcc, its headers, cccl, cudart) newer than the base image's 13.0, under
-# /usr/local/cuda-13.5. SkyRL points CUDA_HOME at the newest /usr/local/cuda-<major>.<minor>
-# (skyrl/backends/skyrl_train/patches/cuda/toolkit.py), so TileLang, flashinfer's JIT and torch's
-# extension builder compile with it. Installing it repoints the /usr/local/cuda alternative, which
-# PATH and LD_LIBRARY_PATH go through; setting that back keeps the base image's 13.0 runtime
-# libraries on LD_LIBRARY_PATH.
-RUN sudo apt-get update && sudo apt-get install -y cuda-minimal-build-13-5 \
-    && sudo update-alternatives --set cuda /usr/local/cuda-13.0 \
-    && sudo apt-get clean && sudo rm -rf /var/lib/apt/lists/*
