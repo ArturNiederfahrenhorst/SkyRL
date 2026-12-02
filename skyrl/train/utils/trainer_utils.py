@@ -985,13 +985,14 @@ def build_dataloader(
 def iter_restored_pass(dataloader: StatefulDataLoader) -> Iterator[Any]:
     """Iterate a dataloader for the first time after its state was restored from a checkpoint.
 
-    Yields the batches that were left in the epoch when the checkpoint was saved. If the checkpoint
-    was saved on the last batch of an epoch, none are left, and the batches of the next epoch are
-    yielded instead.
-
     Args:
         dataloader: A dataloader whose state was loaded with ``load_state_dict`` and that has not
             been iterated since.
+
+    Yields:
+        The batches that were left in the epoch when the checkpoint was saved. If the checkpoint
+        was saved on the last batch of an epoch, none are left, and the batches of the next epoch
+        are yielded instead.
     """
     yielded = False
     for batch in dataloader:
