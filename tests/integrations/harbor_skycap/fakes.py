@@ -229,6 +229,14 @@ class FakeTrial:
             history.append(await chat(session, history))
             if script == "timeout":
                 return verified(0.0, "AgentTimeoutError")
+            if script == "verifier_timeout":
+                # The agent finished; its tests outran the verifier's timeout, so Harbor has no verifier result.
+                return verified(1.0, "VerifierTimeoutError")
+            if script in ("submitted", "unsubmitted"):
+                # An agent that reports whether it submitted. Harbor grades the trial either way.
+                result = verified(1.0)
+                result.agent_result = SimpleNamespace(metadata={"submitted": script == "submitted"})
+                return result
             if script == "overflow":
                 # mini-swe-agent exiting on skycap's context-length 400: Harbor sees only a non-zero exit, and
                 # still runs the verifier.

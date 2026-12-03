@@ -14,6 +14,7 @@ TIMEOUT_MASK_INSTANCE_FRACTION = 0.25
 def mask_failed_trials(
     trials: Sequence[Tuple[str, str]],
     timeout_mask_instance_fraction: float = TIMEOUT_MASK_INSTANCE_FRACTION,
+    train_timeouts: bool = False,
 ) -> Tuple[List[bool], Dict[str, int]]:
     """Which trials to mask, from each trial's ``(instance_id, stop_reason)``, and the counts for metrics.
 
@@ -24,6 +25,9 @@ def mask_failed_trials(
     only the timed-out trials are masked and the rest of the instance trains; those estimators still count a trial
     masked alone as reward 0. The fraction bounds that: masking k of n trials alone lowers the group's mean by k/n
     of the trained trials' mean.
+
+    With ``train_timeouts``, an ``agent_timeout`` trial masks nothing: it trains with its own reward (0), and
+    ``timeout_mask_instance_fraction`` no longer applies. ``num_timeout_trajectories`` still counts it.
     """
     trials_of: Dict[str, List[int]] = defaultdict(list)
     for index, (instance_id, _) in enumerate(trials):
@@ -38,7 +42,7 @@ def mask_failed_trials(
         "num_traj_masked_individually": 0,
     }
     for indices in trials_of.values():
-        timeouts = [i for i in indices if trials[i][1] == "agent_timeout"]
+        timeouts = [] if train_timeouts else [i for i in indices if trials[i][1] == "agent_timeout"]
         # A division, not ``fraction * len(indices)``: 7 / 25 == 0.28 but 0.28 * 25 > 7 in floating point.
         too_many = bool(timeouts) and len(timeouts) / len(indices) >= timeout_mask_instance_fraction
         if any(trials[i][1] == "error" for i in indices) or too_many:
