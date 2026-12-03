@@ -1,9 +1,10 @@
 """CPU test that the CUDA compiler wheels in ``uv.lock`` match the CUDA runtime headers.
 
-TileLang compiles its kernels (fla's GatedDeltaNet backward, megatron-core's DSA kernels, vLLM's mHC kernels) with the
-``nvidia-cuda-nvcc`` wheel when no other CUDA toolkit is in ``CUDA_HOME`` or on ``PATH``. ``nvidia-cuda-cccl`` stops
-that compile with an ``#error`` unless the wheel's nvcc and the CUDA runtime headers are the same CUDA release, so
-``pyproject.toml`` holds the compiler wheels at torch's CUDA release (``constraint-dependencies``).
+See https://github.com/skyrl-project/SkyRL/issues/2805.
+
+Remove together with the ``nvidia-cuda-nvcc``, ``nvidia-cuda-crt`` and ``nvidia-nvvm`` entries of
+``constraint-dependencies`` in ``pyproject.toml``: once torch's ``cuda-toolkit`` pin covers the compiler wheels, or
+TileLang no longer falls back to them.
 """
 
 import os
