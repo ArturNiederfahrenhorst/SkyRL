@@ -202,6 +202,16 @@ Advantage estimators that compare an instance's trials (`grpo`, `rloo`, `maxrl`)
 reward 0. `trainer.algorithm.zero_variance_filter` ignores masked trials, so it drops a group whose other trials
 all have the same reward.
 
+Two switches, both off by default, score a rollout that hit a limit as a failure instead (as Tmax trains):
+- **`generator.train_timeouts=true`:** an agent timeout or a verifier timeout (`VerifierTimeoutError`) trains at
+  reward 0 and masks nothing; `timeout_mask_instance_fraction` no longer applies. A timed-out trial that skycap
+  captured nothing usable from counts as a 0 in its instance and trains nothing. Counted in
+  `generate/skycap/num_timeout_trajectories` and `num_verifier_timeout_trajectories`.
+- **`generator.require_submission=true`:** a trial whose agent reports it never submitted scores 0, whatever the
+  verifier says (Harbor grades every trial). The agent reports it by setting `context.metadata["submitted"]` to a
+  bool on the `AgentContext` its `run` gets; Harbor's own agents don't, and a trial whose agent reports nothing
+  stops the run with an error naming the switch. Counted in `generate/skycap/num_unsubmitted_trajectories`.
+
 R3 (rollout routing replay) needs
 `generator.inference_engine.enable_return_routed_experts=true` and
 `trainer.policy.megatron_config.moe_enable_routing_replay=true`, with Megatron
