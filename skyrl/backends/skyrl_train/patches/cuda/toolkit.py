@@ -24,8 +24,8 @@ SYSTEM_TOOLKIT_ROOT = "/usr/local"
 _TOOLKIT_DIR = re.compile(r"^cuda-(\d+)\.(\d+)$")
 _NVCC_RELEASE = re.compile(r"release (\d+)\.(\d+)")
 
-# megatron-core's TileLang SparseMLA kernel returns wrong values on B200 when CUDA 13.0's nvcc compiles it
-# (tests/backends/skyrl_train/gpu/gpu_ci/patches/megatron/test_sparse_mla_nope.py); CUDA 13.3's compiles it correctly.
+# megatron-core's TileLang SparseMLA kernel returns wrong values for some shapes on B200 when CUDA 13.0's nvcc
+# compiles it (https://github.com/skyrl-project/SkyRL/pull/2840); CUDA 13.3's compiles it correctly.
 BLACKWELL_MIN_NVCC_RELEASE = (13, 3)
 
 # The CUDA_HOME pin_cuda_home set in this process, which user_toolkit_env leaves out.

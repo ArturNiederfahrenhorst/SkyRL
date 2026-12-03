@@ -22,6 +22,18 @@ from skyrl.train.fused_lm_head import FUSED_LM_HEAD_BACKENDS, FusedLmHeadBackend
 from skyrl_gym.envs.search.env import SearchEnvConfig
 from skyrl_gym.envs.sql.env import Text2SQLEnvConfig
 
+HFExportDtype = Literal["bfloat16", "float16", "float32"]
+"""Weight dtypes accepted by ``TrainerConfig.hf_export_dtype``; each is a ``torch`` dtype attribute name."""
+
+
+def validate_hf_export_dtype(hf_export_dtype: Optional[str]) -> None:
+    """Raise ``ValueError`` unless ``hf_export_dtype`` is ``None`` or one of ``HFExportDtype``."""
+    if hf_export_dtype not in (None, *typing.get_args(HFExportDtype)):
+        raise ValueError(
+            f"hf_export_dtype must be one of {typing.get_args(HFExportDtype)} or None, got {hf_export_dtype!r}."
+        )
+
+
 # ---------------------------------------------------------------------------
 # Data
 # ---------------------------------------------------------------------------
@@ -561,7 +573,7 @@ class MTPLossType(StrEnum):
     ``HARD_LABEL``: the token the policy actually generated at that position (one hard label per generated token,
     the heads' pretraining objective), a sample from the same sampler that verifies the drafts. It is scored
     through the detached output layer on the policy's packed / CP-aware / fused-LM-head log-prob path, so it also
-    runs with CP, PP and, on a GPTModel, the fused LM head (HybridModel does not support it with MTP).
+    runs with CP, PP and the fused LM head (on a GPTModel and on a HybridModel).
 
     Both are a token mean over the whole mini-batch (see ``MegatronConfig.mtp_loss_weight``). For now both train
     only the MTP heads, as Megatron's ``process_mtp_loss`` does with ``mtp_detach_heads=True``: the trunk,
@@ -654,7 +666,8 @@ class MegatronConfig(BaseConfig):
     ``distributed.megatron.optimizer_dtype``; see
     https://docs.skyrl.ai/docs/examples/megatron for the accepted names and per-field checks.
     ``use_precision_aware_optimizer=True`` can cause checkpointing to fail
-    (https://github.com/nvidia/megatron-lm/issues/1820); leaving it ``False`` is recommended."""
+    (https://github.com/nvidia/megatron-lm/issues/1820); leaving it ``False`` is recommended, except with
+    ``optimizer_cpu_offload=True``, which megatron-core accepts only together with it."""
     optimizer_offload_to_disk: MegatronOptimizerOffloadToDiskConfig = field(
         default_factory=MegatronOptimizerOffloadToDiskConfig
     )
@@ -1925,6 +1938,9 @@ class TrainerConfig(BaseConfig):
     """Path for exported artifacts (HF models, debug dumps, etc.).
     For sharded multi-node HF exports with ``policy.megatron_config.hf_export_config.distributed_save=True``, this must
     be a shared filesystem path visible to all Megatron ranks."""
+    hf_export_dtype: Optional[HFExportDtype] = None
+    """Dtype of the floating-point weights in HuggingFace exports (policy and critic); ``config.json`` records it too.
+    ``None`` keeps the dtype used in training: fp32 for FSDP full fine-tuning, bf16 for Megatron."""
     bf16: bool = True
     """Load models in bf16. FSDP: the ref model and a LoRA policy's frozen base (the adapters stay fp32).
     Megatron: the policy and ref models, including LoRA adapters. ``False`` uses fp32."""
@@ -2104,6 +2120,8 @@ class TrainerConfig(BaseConfig):
                 "`trainer.policy.megatron_config.lora_config.merge_lora=False` so weight "
                 "sync preserves the inference engine's INT4 base weights."
             )
+
+        validate_hf_export_dtype(self.hf_export_dtype)
 
         if self.logprobs_chunk_size is not None and (
             not isinstance(self.logprobs_chunk_size, int) or self.logprobs_chunk_size <= 0

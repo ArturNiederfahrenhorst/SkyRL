@@ -128,7 +128,7 @@ export FLA_TILELANG=0
 # TileLang still JITs other kernels (vLLM's fused mHC path) with the nvcc of the CUDA toolkit in
 # CUDA_HOME. Use a CUDA 13.3 or newer toolkit on Blackwell: with a CUDA 13.0 nvcc, megatron-core's
 # TileLang SparseMLA kernel returns wrong values for some shapes on B200 (16 heads with a top-k of
-# 65 or 127 in tests/backends/skyrl_train/gpu/gpu_ci/patches/megatron/test_sparse_mla_nope.py).
+# 65 or 127).
 # SkyRL forwards CUDA_HOME into the Ray runtime env so the engine/trainer actors see it too.
 export CUDA_HOME="${CUDA_HOME:-/usr/local/cuda-13.3}"
 export VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS=1800

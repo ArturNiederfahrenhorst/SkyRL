@@ -105,9 +105,6 @@ from skyrl.backends.skyrl_train.patches.megatron.patch_packed_per_expert_sharded
 from skyrl.backends.skyrl_train.patches.megatron.patch_shared_expert_lora_tp import (
     apply_shared_expert_lora_tp_patch,
 )
-from skyrl.backends.skyrl_train.patches.megatron.patch_sparse_mla_nope import (
-    patch_sparse_mla_nope,
-)
 from skyrl.backends.skyrl_train.patches.megatron.patch_triton_kernels_int64_offsets import (
     apply_triton_kernels_int64_offsets_patch,
 )
@@ -492,6 +489,19 @@ class MegatronWorker:
                 "DeepSeek-V3 bridge (vision tower + mm projector dropped)"
             )
 
+        if getattr(hf_config_original, "model_type", None) == "glm5_next":
+            # megatron-bridge registers its own GLM53FlashBridge (a VLM wrapper over HybridModel) for
+            # this architecture. patches/megatron/glm5_next registers Glm5NextBridge (-> GPTModel)
+            # under the same key and replaces it. The rest of this backend (LoRA targets, weight
+            # sync, router replay) assumes the Glm5NextBridge layout, so check the resolved bridge.
+            dispatched = type(getattr(bridge, "_model_bridge", None)).__name__
+            if dispatched != "Glm5NextBridge":
+                raise RuntimeError(
+                    f"GLM-5.3-Flash checkpoint dispatched to {dispatched}, not Glm5NextBridge; ensure "
+                    "skyrl.backends.skyrl_train.workers.megatron.model_bridges is imported "
+                    "before AutoBridge.from_hf_pretrained."
+                )
+
         if SKYRL_MEGATRON_RANDOM_INIT:
             logger.warning("SKYRL_MEGATRON_RANDOM_INIT=1: randomly initializing weights (checkpoint not loaded)")
         # Random init needs no extra sync: MegatronStrategy.set_seed seeds every TP rank alike and calls
@@ -554,13 +564,12 @@ class MegatronWorker:
         for k, v in transformer_config_kwargs.items():
             setattr(provider, k, v)
 
-        # megatron-core rejects mHC (hyper-connection) models under full activation recompute:
-        # the residual it would re-materialize is the n-stream tensor consumed by the mHC
-        # mapping. Its own suggestion -- selective recompute with "mhc" in recompute_modules --
-        # needs the mHC recompute managers, which SkyRL's mHC layer does not implement, so
-        # downgrade to selective recompute of the remaining modules instead of failing.
-        # Tied to the vendored mHC layer: see patches/megatron/README.md (Megatron-LM#7521) for
-        # when to change or delete this.
+        # SkyRL's mHC (hyper-connection) layer was written when megatron-core rejected mHC models
+        # under full activation recompute, and it does not implement the mHC recompute managers
+        # that selective recompute with "mhc" in recompute_modules needs. So downgrade full
+        # recompute to selective recompute of the remaining modules. megatron-core allows full
+        # recompute with its own mHC layer since NVIDIA/Megatron-LM#7521; this block goes when
+        # GLM-5.3-Flash moves to that layer (see patches/megatron/README.md).
         if getattr(provider, "enable_mhc_connections", False) and provider.recompute_granularity == "full":
             provider.recompute_granularity = "selective"
             provider.recompute_modules = [m for m in (provider.recompute_modules or ["core_attn"]) if m != "mhc"]
@@ -868,20 +877,6 @@ class MegatronWorker:
         # NVIDIA/Megatron-LM#6793.
         patch_dsa_index_share()
 
-        # Drop the MoE dispatcher's router-probs reference after each MoE forward; under full
-        # recompute it otherwise pins every MoE layer's recomputed graph through backward.
-        from skyrl.backends.skyrl_train.patches.megatron.patch_moe_release_dispatcher_probs import (
-            patch_moe_release_dispatcher_probs,
-        )
-
-        patch_moe_release_dispatcher_probs()
-
-        # Let the TileLang SparseMLA kernel take NoPE MLA (q/k width 512) and top-k widths that
-        # are not a multiple of 64 (GLM-5.3-Flash k-pool: 2051); otherwise DSA falls back to a
-        # dense O(L^2) softmax. Delete along with the patch module once the megatron-core pin
-        # includes NVIDIA/Megatron-LM#7617.
-        patch_sparse_mla_nope()
-
         warn_blackwell_tilelang_dsa_toolkit(self.provider)
 
         # Give the Qwen3-VL ViT the language model's attention backend; megatron-core
@@ -1082,6 +1077,7 @@ class MegatronWorker:
             tokenizer=tokenizer,
             distributed_save=hf_export.distributed_save,
             save_every_n_ranks=hf_export.save_every_n_ranks,
+            export_dtype=self._hf_export_dtype(),
         )
 
     def _get_module_for_offload(self):
