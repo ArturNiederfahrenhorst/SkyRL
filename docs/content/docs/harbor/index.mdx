@@ -290,34 +290,13 @@ verifier:
 
 ### Task Resources and Timeouts
 
-Each Harbor task sets its own sandbox size and agent time limit in its `task.toml`. The config template sets none of the overrides below, so each task runs with its own values; a task that sets no resources gets the sandbox provider's default size.
-
-<Callout type="warn">
-A task whose `task.toml` sets no `[agent] timeout_sec` runs without an agent time limit: a stuck trial never raises `AgentTimeoutError`, and the training step waits for it. Set `agent.override_timeout_sec` when a dataset may contain such tasks.
-</Callout>
-
-Setting an override replaces the task's value for **every** task of the run, in training and in evaluation:
-
-| Override | Replaces in `task.toml` |
-|---|---|
-| `agent.override_timeout_sec` | `[agent] timeout_sec`, the agent's time limit. A trial that exceeds it raises `AgentTimeoutError` |
-| `environment.override_cpus` | `[environment] cpus` |
-| `environment.override_memory_mb` | `[environment] memory_mb` |
-| `environment.override_storage_mb` | `[environment] storage_mb` |
-
-Pass them in the launch script, as the CodeContests scripts do:
+Each task's `task.toml` sets its sandbox resources and its agent time limit. No override is set by default, so those values apply; a task that sets no agent time limit runs without one. To replace a value for every task of a run, pass the override on the command line:
 
 ```bash
 harbor_trial_config.agent.override_timeout_sec=1200 \
 harbor_trial_config.environment.override_cpus=1 \
 harbor_trial_config.environment.override_memory_mb=1024 \
 harbor_trial_config.environment.override_storage_mb=1024
-```
-
-A run logs the overrides it uses when it starts:
-
-```
-Harbor trial overrides, used for every task in place of the task's own value: {'agent.override_timeout_sec': 1200, 'environment.override_cpus': 1, 'environment.override_memory_mb': 1024, 'environment.override_storage_mb': 1024}
 ```
 
 ### LLM Request Settings
