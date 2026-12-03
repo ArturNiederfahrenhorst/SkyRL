@@ -352,18 +352,10 @@ class HarborSkycapGenerator(GeneratorInterface):
             if self.records is not None and trajectory is not None:
                 self.records.add(phase, trajectory_id, attempt, trajectory)
 
-        if stop_reason == "agent_timeout" and not self._train_timeouts:
-            # Masked whatever skycap captured, so a capture problem below must not turn it into a retried error.
-            return TrialOutcome(
-                trajectory_id=trajectory_id,
-                samples=finished.samples,
-                stop_reason=stop_reason,
-                unbridged_calls=finished.unbridged_calls,
-            )
-        problem = self._capture_problem(trajectory_id, finished, stop_reason)
         if stop_reason == "agent_timeout":
-            # Trained at reward 0, and still never retried: a capture that can't train leaves a placeholder,
-            # which counts as a 0 in its group and trains nothing.
+            # Never retried, so a capture problem must not turn it into an error. Masked unless
+            # generator.train_timeouts; trained, a capture that can't train leaves a placeholder, a 0 in its group.
+            problem = self._capture_problem(trajectory_id, finished, stop_reason) if self._train_timeouts else None
             return TrialOutcome(
                 trajectory_id=trajectory_id,
                 samples=[] if problem is not None else finished.samples,
@@ -371,6 +363,7 @@ class HarborSkycapGenerator(GeneratorInterface):
                 unbridged_calls=finished.unbridged_calls,
                 missing_routes=problem is not None and problem.missing_routes,
             )
+        problem = self._capture_problem(trajectory_id, finished, stop_reason)
         if problem is not None:
             return problem
         return TrialOutcome(
