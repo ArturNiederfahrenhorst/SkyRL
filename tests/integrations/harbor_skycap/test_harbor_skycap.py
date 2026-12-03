@@ -518,7 +518,16 @@ async def test_a_verifier_timeout_masks_its_instance_unless_timeouts_train(
 
 @pytest.mark.parametrize(
     "script, require_submission, reward, unsubmitted",
-    [("submitted", True, 1.0, 0), ("unsubmitted", True, 0.0, 1), ("unsubmitted", False, 1.0, 0)],
+    [
+        ("submitted", True, 1.0, 0),
+        ("unsubmitted", True, 0.0, 1),
+        ("unsubmitted", False, 1.0, 0),
+        # The last step's report counts.
+        ("multistep_submitted", True, 1.0, 0),
+        ("multistep_unsubmitted", True, 0.0, 1),
+        # An agent that failed before reporting didn't submit; Harbor graded it anyway.
+        ("crashed", True, 0.0, 1),
+    ],
 )
 @pytest.mark.asyncio
 async def test_require_submission_scores_0_a_trial_its_agent_never_submitted(

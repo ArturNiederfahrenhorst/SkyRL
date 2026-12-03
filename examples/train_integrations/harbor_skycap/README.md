@@ -255,9 +255,11 @@ Two switches, both off by default, score a rollout that hit a limit as a failure
   finished, so a failed capture is an error there, as for any graded trial. Counted in
   `generate/skycap/num_timeout_trajectories` and `num_verifier_timeout_trajectories`.
 - **`generator.require_submission=true`:** a trial whose agent reports it never submitted scores 0, whatever the
-  verifier says (Harbor grades every trial). The agent reports it by setting `context.metadata["submitted"]` to a
-  bool on the `AgentContext` its `run` gets; Harbor's own agents don't, and a trial whose agent reports nothing
-  stops the run with an error naming the switch. Counted in `generate/skycap/num_unsubmitted_trajectories`.
+  verifier says (Harbor grades every trial). The agent reports it on the `AgentContext` its `run` gets, whose
+  `metadata` starts as `None`: `context.metadata = {**(context.metadata or {}), "submitted": submitted}` (in a
+  multi-step task, the last step's report counts). Harbor's own agents don't report it. An agent that failed and
+  reported nothing didn't submit; one that ran cleanly and reported nothing stops the run with an error naming the
+  switch. Counted in `generate/skycap/num_unsubmitted_trajectories`.
 
 R3 (rollout routing replay) needs
 `generator.inference_engine.enable_return_routed_experts=true` and
