@@ -22,6 +22,18 @@ from skyrl.train.fused_lm_head import FUSED_LM_HEAD_BACKENDS, FusedLmHeadBackend
 from skyrl_gym.envs.search.env import SearchEnvConfig
 from skyrl_gym.envs.sql.env import Text2SQLEnvConfig
 
+HFExportDtype = Literal["bfloat16", "float16", "float32"]
+"""Weight dtypes accepted by ``TrainerConfig.hf_export_dtype``; each is a ``torch`` dtype attribute name."""
+
+
+def validate_hf_export_dtype(hf_export_dtype: Optional[str]) -> None:
+    """Raise ``ValueError`` unless ``hf_export_dtype`` is ``None`` or one of ``HFExportDtype``."""
+    if hf_export_dtype not in (None, *typing.get_args(HFExportDtype)):
+        raise ValueError(
+            f"hf_export_dtype must be one of {typing.get_args(HFExportDtype)} or None, got {hf_export_dtype!r}."
+        )
+
+
 # ---------------------------------------------------------------------------
 # Data
 # ---------------------------------------------------------------------------
@@ -1925,6 +1937,9 @@ class TrainerConfig(BaseConfig):
     """Path for exported artifacts (HF models, debug dumps, etc.).
     For sharded multi-node HF exports with ``policy.megatron_config.hf_export_config.distributed_save=True``, this must
     be a shared filesystem path visible to all Megatron ranks."""
+    hf_export_dtype: Optional[HFExportDtype] = None
+    """Dtype of the floating-point weights in HuggingFace exports (policy and critic); ``config.json`` records it too.
+    ``None`` keeps the dtype used in training: fp32 for FSDP full fine-tuning, bf16 for Megatron."""
     bf16: bool = True
     """Load models in bf16. FSDP: the ref model and a LoRA policy's frozen base (the adapters stay fp32).
     Megatron: the policy and ref models, including LoRA adapters. ``False`` uses fp32."""
@@ -2104,6 +2119,8 @@ class TrainerConfig(BaseConfig):
                 "`trainer.policy.megatron_config.lora_config.merge_lora=False` so weight "
                 "sync preserves the inference engine's INT4 base weights."
             )
+
+        validate_hf_export_dtype(self.hf_export_dtype)
 
         if self.logprobs_chunk_size is not None and (
             not isinstance(self.logprobs_chunk_size, int) or self.logprobs_chunk_size <= 0
