@@ -143,7 +143,7 @@ class HarborSkycapGeneratorConfig(HarborGeneratorConfig):
     ``VerifierTimeoutError``), instead of masking it. Off (default): an agent timeout is masked, alone or with its
     instance (``timeout_mask_instance_fraction``), and a verifier timeout masks its instance. On: neither masks
     anything and ``timeout_mask_instance_fraction`` no longer applies, so the model learns that running out of time
-    is failing, as Tmax trains. A timed-out trial skycap captured nothing usable from still counts as a 0 in its
+    is failing, as Tmax trains. An agent timeout skycap captured nothing usable from still counts as a 0 in its
     instance and trains nothing."""
     require_submission: bool = False
     """Score 0 a trial whose agent reports it never submitted, whatever the verifier says (Harbor grades every

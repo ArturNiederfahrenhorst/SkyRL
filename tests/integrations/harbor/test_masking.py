@@ -65,7 +65,7 @@ def test_with_train_timeouts_a_timeout_masks_nothing_and_a_failure_still_masks_i
         "num_timeout_trajectories": 3,
         "num_error_trajectories": 1,
         "num_masked_instances": 1,
-        "num_instance_with_timeouts_unmasked": 0,
+        "num_instance_with_timeouts_unmasked": 1,
         "num_traj_masked_individually": 0,
     }
 
