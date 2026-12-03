@@ -95,16 +95,26 @@ class SubmissionNotReportedError(ValueError):
 
 
 def _submitted(results: Any, agent: Optional[str]) -> bool:
-    """Whether the trial's agent submitted, as it reported in its Harbor context's ``metadata["submitted"]``."""
+    """Whether the trial's agent submitted, as it reported in its Harbor context's ``metadata["submitted"]``.
+
+    A multi-step trial keeps each step's context on its step result; the last step's report counts. An agent that
+    failed (Harbor still grades a non-zero exit) and reported nothing didn't submit. One that ran cleanly and
+    reported nothing doesn't report at all, which is a configuration error.
+    """
     agent_result = getattr(results, "agent_result", None)
+    if agent_result is None:
+        steps = [step.agent_result for step in getattr(results, "step_results", None) or () if step.agent_result]
+        agent_result = steps[-1] if steps else None
     submitted = (getattr(agent_result, "metadata", None) or {}).get("submitted")
-    if not isinstance(submitted, bool):
-        raise SubmissionNotReportedError(
-            f"generator.require_submission is on, but agent {agent!r} reported no submission: it must set "
-            f"context.metadata['submitted'] to True or False before its run returns (got {submitted!r}). "
-            "Turn generator.require_submission off for agents that don't report it."
-        )
-    return submitted
+    if isinstance(submitted, bool):
+        return submitted
+    if results.exception_info is not None:
+        return False
+    raise SubmissionNotReportedError(
+        f"generator.require_submission is on, but agent {agent!r} reported no submission (got {submitted!r}): its "
+        "run must set context.metadata = {**(context.metadata or {}), 'submitted': True or False} before it "
+        "returns. Turn generator.require_submission off for agents that don't report it."
+    )
 
 
 #: skycap authenticates nothing, but LiteLLM won't build a client without a key.

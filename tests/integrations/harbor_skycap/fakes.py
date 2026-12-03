@@ -236,6 +236,24 @@ class FakeTrial:
                 result = verified(1.0)
                 result.agent_result = SimpleNamespace(metadata={"submitted": script == "submitted"})
                 return result
+            if script in ("multistep_submitted", "multistep_unsubmitted"):
+                # A multi-step trial: Harbor keeps each step's context on its step result, none at the top.
+                result = verified(1.0)
+                result.agent_result = None
+                result.step_results = [
+                    SimpleNamespace(agent_result=SimpleNamespace(metadata={"submitted": False})),
+                    SimpleNamespace(
+                        agent_result=SimpleNamespace(metadata={"submitted": script == "multistep_submitted"})
+                    ),
+                ]
+                return result
+            if script == "crashed":
+                # An agent that exited non-zero before reporting anything; Harbor still grades the trial.
+                result = verified(1.0)
+                result.exception_info = SimpleNamespace(
+                    exception_type="NonZeroAgentExitCodeError", exception_message="Command failed (exit 1)"
+                )
+                return result
             if script == "overflow":
                 # mini-swe-agent exiting on skycap's context-length 400: Harbor sees only a non-zero exit, and
                 # still runs the verifier.
