@@ -11,6 +11,8 @@ between a platform-started process and an SSH session in the same container.
 have their toolkit there. A ``CUDA_HOME`` or ``CUDA_PATH`` that is already set is the user's choice and
 stays. With no such toolkit nothing is set and each tool falls back to its own order: TileLang to the
 ``nvidia-cuda-nvcc`` wheel, which ``pyproject.toml`` holds at the runtime wheels' CUDA release.
+
+Every SkyRL process pins for itself. The driver forwards only a toolkit the user set (``user_toolkit_env``).
 """
 
 import importlib.metadata
@@ -25,6 +27,9 @@ _NVCC_RELEASE = re.compile(r"release (\d+)\.(\d+)")
 # megatron-core's TileLang SparseMLA kernel returns wrong values on B200 when CUDA 13.0's nvcc compiles it
 # (tests/backends/skyrl_train/gpu/gpu_ci/patches/megatron/test_sparse_mla_nope.py); CUDA 13.3's compiles it correctly.
 BLACKWELL_MIN_NVCC_RELEASE = (13, 3)
+
+# The CUDA_HOME pin_cuda_home set in this process, which user_toolkit_env leaves out.
+_pinned_cuda_home: str | None = None
 
 
 def _runtime_cuda_major() -> int | None:
@@ -60,9 +65,22 @@ def pin_cuda_home(root: str = SYSTEM_TOOLKIT_ROOT) -> str | None:
     toolkits = {release: path for release, path in system_toolkits(root).items() if release[0] == major}
     if not toolkits:
         return None
+    global _pinned_cuda_home
     cuda_home = toolkits[max(toolkits)]
-    os.environ["CUDA_HOME"] = cuda_home
+    os.environ["CUDA_HOME"] = _pinned_cuda_home = cuda_home
     return cuda_home
+
+
+def user_toolkit_env() -> dict[str, str]:
+    """``CUDA_HOME`` and ``CUDA_PATH`` as the user set them, without a ``CUDA_HOME`` that ``pin_cuda_home`` chose.
+
+    These are forwarded to the Ray actors. A toolkit SkyRL chose is not: every process chooses its own, so nodes
+    with different toolkits each use one they have.
+    """
+    env = {name: os.environ[name] for name in ("CUDA_HOME", "CUDA_PATH") if os.environ.get(name)}
+    if _pinned_cuda_home is not None and env.get("CUDA_HOME") == _pinned_cuda_home:
+        del env["CUDA_HOME"]
+    return env
 
 
 def nvcc_release(cuda_home: str) -> tuple[int, int] | None:

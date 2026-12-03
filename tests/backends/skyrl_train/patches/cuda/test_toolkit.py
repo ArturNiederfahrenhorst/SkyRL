@@ -30,6 +30,7 @@ def env(monkeypatch):
         monkeypatch.setenv(variable, "")  # registers the variable, so one pin_cuda_home sets is removed again
         monkeypatch.delenv(variable)
     monkeypatch.setattr(toolkit, "_runtime_cuda_major", lambda: 13)
+    monkeypatch.setattr(toolkit, "_pinned_cuda_home", None)
     return monkeypatch
 
 
@@ -81,3 +82,14 @@ def test_runtime_major_comes_from_the_cuda_runtime_wheel(monkeypatch):
 @pytest.mark.parametrize("release, expected", [("13.5", (13, 5)), ("13.0", (13, 0)), (None, None)])
 def test_nvcc_release(tmp_path, release, expected):
     assert toolkit.nvcc_release(_fake_toolkit(tmp_path, "cuda-x", release)) == expected
+
+
+def test_only_a_user_set_toolkit_is_forwarded_to_actors(env, tmp_path):
+    pinned = _fake_toolkit(tmp_path, "cuda-13.0", "13.0")
+    assert toolkit.pin_cuda_home(str(tmp_path)) == pinned
+    assert toolkit.user_toolkit_env() == {}  # SkyRL's own choice: each actor makes its own
+
+    env.setenv("CUDA_PATH", "/opt/cuda")
+    assert toolkit.user_toolkit_env() == {"CUDA_PATH": "/opt/cuda"}
+    env.setenv("CUDA_HOME", "/opt/other-cuda")
+    assert toolkit.user_toolkit_env() == {"CUDA_HOME": "/opt/other-cuda", "CUDA_PATH": "/opt/cuda"}

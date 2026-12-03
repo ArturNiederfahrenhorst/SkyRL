@@ -35,6 +35,7 @@ from skyrl.backends.skyrl_train.kernels.nvfp4_quant import (
     BLOCK_SCALE_FOUR_OVER_SIX,
     flashinfer_nvfp4_env,
 )
+from skyrl.backends.skyrl_train.patches.cuda.toolkit import user_toolkit_env
 from skyrl.backends.skyrl_train.utils.io.io import is_cloud_path
 from skyrl.backends.skyrl_train.weight_sync.fp8 import (
     AUTO_FP8,
@@ -1220,13 +1221,11 @@ def prepare_runtime_environment(cfg: SkyRLTrainConfig) -> dict[str, str]:
     if annotation_cfg.enabled and (token := os.environ.get(annotation_cfg.token_env_var)):
         env_vars[annotation_cfg.token_env_var] = token
 
-    # The CUDA toolkit the JIT compilers take their nvcc from (TileLang, flashinfer, torch's extension
-    # builder): the user's CUDA_HOME, or the one pin_cuda_home chose when skyrl.backends.skyrl_train
-    # was imported (patches/cuda/toolkit.py). Workers are re-exec'd through the runtime env, so a
-    # plain driver export does not reach them; forward it so trainer and engine actors compile with
-    # the driver's toolkit.
-    if os.environ.get("CUDA_HOME"):
-        env_vars["CUDA_HOME"] = os.environ["CUDA_HOME"]
+    # The CUDA toolkit the user chose for the JIT compilers (TileLang, flashinfer, torch's extension
+    # builder). Workers are re-exec'd through the runtime env, so a plain driver export does not reach
+    # them. Without a user choice nothing is forwarded and each actor pins its own toolkit on import
+    # (patches/cuda/toolkit.py).
+    env_vars.update(user_toolkit_env())
 
     # NOTE (erictang000): This should no longer be required since this has been removed in vllm
     # and fixed in NCCL (https://github.com/vllm-project/vllm/pull/24141, https://github.com/NVIDIA/nccl/issues/1234), but empirically seeing OOMs for
