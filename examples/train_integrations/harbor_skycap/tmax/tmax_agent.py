@@ -17,6 +17,11 @@ open until the agent timeout, and a command timeout only ends that one action.
 - With `end_on_command_timeout` (default), a command timeout ends the run, unsubmitted, as in Tmax's training.
 - `run` reports `context.metadata["submitted"]`: true when the run stopped on the submit marker, in the command
   (Vanillux2's `done` action) or its output. Use with `generator.require_submission=true`.
+- LLM calls go through `litellm.acompletion` instead of Vanillux2's `asyncio.to_thread(litellm.completion)`. Harbor
+  runs every trial on the trainer's event loop, whose default executor has 32 threads: with the published call, at
+  most 32 LLM calls are in flight across all trials, and each weight sync stalls until the vllm-router's 1800 s
+  timeout when it pauses the engines with all 32 threads inside a call. A cancelled trial also closes its request,
+  so vLLM stops generating it.
 
 Kwargs (Harbor's `agent.kwargs`): Vanillux2's, plus `end_on_command_timeout: bool = True` and
 `command_memory_limit_kb: int | None = 2097152` (None or 0 disables the limit).
@@ -24,10 +29,14 @@ Kwargs (Harbor's `agent.kwargs`): Vanillux2's, plus `end_on_command_timeout: boo
 
 from __future__ import annotations
 
+import asyncio
+import os
 import shlex
 import uuid
+from copy import deepcopy
 from typing import Any
 
+import litellm
 import Vanillux2Agent.agent as vanillux2
 from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
@@ -135,6 +144,57 @@ class TmaxTrainingAgent(Vanillux2Agent):
             pass
         finally:
             context.metadata = {**(context.metadata or {}), "submitted": self._submitted}
+
+    async def _query_with_retry(self, model: str, messages: list[dict[str, Any]]) -> Any:
+        """Vanillux2's `_query_with_retry`, with `litellm.acompletion` in place of
+        `asyncio.to_thread(litellm.completion)` (see the module docstring). Request, retries and timeouts are
+        Vanillux2's, with its constants read from its module."""
+        api_base = self.api_base or os.environ.get("OPENAI_BASE_URL") or os.environ.get("OPENAI_API_BASE")
+        tool_schemas = deepcopy(vanillux2.TOOL_SCHEMAS)
+        if self.persistent_bash:
+            tool_schemas[0]["function"]["description"] = (
+                "Execute a bash command in a persistent shell. "
+                "Working directory and environment variables are preserved between calls."
+            )
+        for attempt in range(1, vanillux2.MAX_RETRIES + 1):
+            try:
+                llm_timeout = vanillux2.LLM_TIMEOUT_SECONDS
+                completion_kwargs: dict[str, Any] = {
+                    "model": model,
+                    "messages": messages,
+                    "tools": tool_schemas,
+                    "max_tokens": self.max_tokens,
+                    "api_base": api_base,
+                    "timeout": llm_timeout,
+                    "request_timeout": llm_timeout,
+                    "num_retries": 0,
+                }
+                if self.temperature is not None:
+                    completion_kwargs["temperature"] = self.temperature
+                if self.top_p is not None and not (model.startswith("anthropic/") and self.temperature is not None):
+                    completion_kwargs["top_p"] = self.top_p
+                if self.top_k is not None:
+                    completion_kwargs.setdefault("extra_body", {})["top_k"] = self.top_k
+                return await asyncio.wait_for(
+                    litellm.acompletion(**completion_kwargs),
+                    timeout=llm_timeout + vanillux2.LLM_OUTER_TIMEOUT_BUFFER_SECONDS,
+                )
+            except vanillux2.ABORT_EXCEPTIONS:
+                raise
+            except Exception as exc:
+                if attempt == vanillux2.MAX_RETRIES:
+                    vanillux2.logger.error("Max retries reached: %s: %s", type(exc).__name__, exc)
+                    raise
+                delay = vanillux2.RETRY_BASE_DELAY * (2 ** (attempt - 1))
+                vanillux2.logger.warning(
+                    "Retry %s/%s after %s: %s (waiting %.0fs)",
+                    attempt,
+                    vanillux2.MAX_RETRIES,
+                    type(exc).__name__,
+                    exc,
+                    delay,
+                )
+                await asyncio.sleep(delay)
 
     async def _execute_bash(self, command: str, environment: BaseEnvironment) -> _CommandResult:
         state_dir = vanillux2._STATE_DIR
