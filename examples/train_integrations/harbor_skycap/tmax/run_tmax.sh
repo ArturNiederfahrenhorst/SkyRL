@@ -80,8 +80,12 @@
 #                              more GPUs: Qwen3.5-4B at 64k runs out of memory on 2 H100s at 1, once Adam's state
 #                              is resident from the second step on)
 #   GPU_MEMORY_UTILIZATION     vLLM's share of each GPU next to the trainer (default 0.6)
-#   MAX_CONCURRENCY            trials (so sandboxes) in flight, eval included (default 64). The Daytona org is
-#                              shared: keep it well under what others leave free
+#   MAX_CONCURRENCY            trials (so sandboxes) in flight, eval included (default 64; Tmax ran 512). It sets the
+#                              pace: a step takes (trials it uses) x (minutes per trial) / MAX_CONCURRENCY, and a
+#                              step uses far more trials than it trains when many groups score all the same (README,
+#                              "Speed"). The Daytona org is shared: keep it under what others leave free
+#   SKYCAP_SERVERS             skycap servers the agents' model calls are spread over (default 1 per 128 trials in
+#                              flight, at least 1)
 #   SANDBOX_OWNER              required: the `owner` label on every sandbox; `run` is RUN_NAME
 #   SANDBOX_IDLE_MINUTES       Daytona stops a sandbox idle this long and then deletes it (default 30)
 #   AUTO_SNAPSHOT=0|1          1: Harbor builds one Daytona snapshot per task environment and starts all of that
@@ -97,9 +101,10 @@
 #                              4, Tmax's async_steps), weights synced to the engines while rollouts run, and groups
 #                              whose samples all scored the same replaced by new ones (sample_full_batch). Training
 #                              and inference then use separate GPUs: TRAIN_NODES nodes train (default 1) and the
-#                              rest of NUM_NODES serve. ASYNC_WORKERS groups are generated at once (default 16,
-#                              between 8 and 40 for 8 tasks per step); MAX_CONCURRENCY still caps the sandboxes.
-#                              Default 0: synchronous and colocated
+#                              rest of NUM_NODES serve. ASYNC_WORKERS groups are generated at once (default: enough
+#                              groups to fill MAX_CONCURRENCY twice over, kept between NUM_PROMPTS and NUM_PROMPTS x
+#                              (ASYNC_STALENESS + 1), the trainer's bounds), so finished trials are replaced at once;
+#                              MAX_CONCURRENCY still caps the sandboxes. Default 0: synchronous and colocated
 #
 # Needs: the GPUs, `DAYTONA_API_KEY=...` in DAYTONA_KEY_FILE, optionally WANDB_API_KEY (or WANDB_KEY_FILE), and
 # git (uv installs Tmax's harness from GitHub).
@@ -134,7 +139,6 @@ AGENT_IMPORT_PATH="${AGENT_IMPORT_PATH:-examples.train_integrations.harbor_skyca
 LIMIT_REWARDS="${LIMIT_REWARDS:-0}"
 ASYNC="${ASYNC:-0}"
 ASYNC_STALENESS="${ASYNC_STALENESS:-4}"
-ASYNC_WORKERS="${ASYNC_WORKERS:-16}"
 TRAIN_NODES="${TRAIN_NODES:-1}"
 SANDBOX_MEMORY_MB="${SANDBOX_MEMORY_MB:-4096}"
 WEIGHT_DECAY="${WEIGHT_DECAY:-0.0}"
@@ -161,10 +165,15 @@ MEGATRON_TP="${MEGATRON_TP:-$([[ "$LORA_RANK" == 0 && "$NUM_GPUS" -ge 2 ]] && ec
 MEGATRON_PP="${MEGATRON_PP:-1}"
 GPU_MEMORY_UTILIZATION="${GPU_MEMORY_UTILIZATION:-$([[ "$ASYNC" == 1 ]] && echo 0.85 || echo 0.6)}"
 MAX_CONCURRENCY="${MAX_CONCURRENCY:-64}"
+# Groups in flight: twice the groups MAX_CONCURRENCY can run at once, within the fully-async trainer's bounds.
+_workers=$(( 2 * ((MAX_CONCURRENCY + GROUP_SIZE - 1) / GROUP_SIZE) ))
+(( _workers < NUM_PROMPTS )) && _workers=$NUM_PROMPTS
+(( _workers > NUM_PROMPTS * (ASYNC_STALENESS + 1) )) && _workers=$(( NUM_PROMPTS * (ASYNC_STALENESS + 1) ))
+ASYNC_WORKERS="${ASYNC_WORKERS:-$_workers}"
 SANDBOX_IDLE_MINUTES="${SANDBOX_IDLE_MINUTES:-30}"
 AUTO_SNAPSHOT="${AUTO_SNAPSHOT:-0}"
 ENGINE_INIT_KWARGS="${ENGINE_INIT_KWARGS:-}"
-SKYCAP_SERVERS="${SKYCAP_SERVERS:-1}"
+SKYCAP_SERVERS="${SKYCAP_SERVERS:-$(( (MAX_CONCURRENCY + 127) / 128 ))}"
 DATA_ROOT="${DATA_ROOT:-$HOME/data/tmax}"
 EVAL_SET="${EVAL_SET:-tblite}"
 EVAL_DATA="${EVAL_DATA:-$DATA_ROOT/$EVAL_SET}"
@@ -333,7 +342,7 @@ case "$RAY_CLUSTER" in
 esac
 echo "==> $RUN_NAME in $RUN_DIR: $MODEL ($([[ "$LORA_RANK" == 0 ]] && echo "full fine-tuning" || echo "LoRA r$LORA_RANK"), LR $LR), $NUM_PROMPTS tasks x $GROUP_SIZE samples, $STEPS steps, FP8=$FP8 CENTER=$CENTER FP32_HEAD=$FP32_HEAD GDN_PREFILL=$GDN_PREFILL"
 echo "==> $NUM_NODES node(s) x $NUM_GPUS GPUs, $NUM_ENGINES vLLM engines (TP $TP_SIZE), Megatron TP $MEGATRON_TP, Ray cluster: $RAY_CLUSTER, ASYNC=$ASYNC (train nodes: $([[ "$ASYNC" == 1 ]] && echo "$TRAIN_NODES" || echo all, colocated)), loss $POLICY_LOSS, LIMIT_REWARDS=$LIMIT_REWARDS, agent ${AGENT_IMPORT_PATH##*:}"
-echo "==> sandboxes labelled owner=$SANDBOX_OWNER run=$RUN_NAME, at most $MAX_CONCURRENCY at once, deleted after ${SANDBOX_IDLE_MINUTES}m idle"
+echo "==> sandboxes labelled owner=$SANDBOX_OWNER run=$RUN_NAME, at most $MAX_CONCURRENCY at once, deleted after ${SANDBOX_IDLE_MINUTES}m idle; $SKYCAP_SERVERS skycap server(s)$([[ "$ASYNC" == 1 ]] && echo ", $ASYNC_WORKERS groups in flight")"
 
 uv run --isolated --extra megatron --extra harbor --extra skycap "${TMAX_WITH[@]}" \
   -m examples.train_integrations.harbor_skycap.tmax.main_tmax \

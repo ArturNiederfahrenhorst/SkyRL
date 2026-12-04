@@ -118,6 +118,27 @@ head's environment.
 On Blackwell (B200), set `FLA_TILELANG=0`: fla's TileLang GatedDeltaNet backward aborts there, and the Triton
 kernels take over.
 
+## Speed
+
+A step's wall time is set by the sandboxes, not the GPUs: a step takes about (trials it uses) x (minutes per trial) /
+`MAX_CONCURRENCY`. With `ASYNC=1` a step trains 8 groups whose 32 samples didn't all score the same, as Tmax does,
+and replaces the others; for base Qwen3.5-4B on Tmax about half the groups score all 0 or all 1, so a step uses
+16-25 groups, 500-800 trials. A trial takes 5-10 minutes (sandbox setup, up to 600 s of agent time, the verifier).
+At 192 trials in flight that was 30-40 minutes per step on 3 x 8 B200 (2026-12-04), about 10-14 days for 500 steps.
+
+What speeds it up without changing what is trained:
+
+- `MAX_CONCURRENCY` (Tmax: 512): step time falls about in proportion. The shared Daytona org's sandbox and CPU
+  limits cap it; sandbox-creation errors (`DaytonaTimeoutError`, `SandboxBuildFailedError`) rising in the step
+  metrics mean the org is full. `ASYNC_WORKERS` and `SKYCAP_SERVERS` follow it by default.
+- `SANDBOX_CPUS` (Tmax: no limit): builds and tests finish sooner, so fewer trials hit the 600 s limit. It spends
+  the same Daytona CPU quota.
+- `AUTO_SNAPSHOT=1`: one Daytona snapshot per task image instead of a Dockerfile build per sandbox, which takes from
+  about 15 s to several minutes. Needs a Daytona key allowed to create snapshots.
+
+What speeds it up by changing the training, so it is not used for the reproduction: fewer samples per task, fewer
+replacement groups, or shorter time limits.
+
 ## Models
 
 skycap picks its renderer by exact model name, from the `renderers` package. Qwen3.5-0.8B through 9B have one;
