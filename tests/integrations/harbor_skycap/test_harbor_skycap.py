@@ -43,7 +43,10 @@ from skyrl.integration.harbor_skycap.harbor_generator import (
     HarborSkycapGenerator,  # noqa: E402
 )
 from skyrl.train.generators.base import TrajectoryID  # noqa: E402
-from skyrl.train.generators.utils import concatenate_generator_outputs  # noqa: E402
+from skyrl.train.generators.utils import (  # noqa: E402
+    build_vllm_cache_salt,
+    concatenate_generator_outputs,
+)
 from skyrl.train.utils.rate_limiter import RateLimiterConfig  # noqa: E402
 from skyrl.train.utils.trainer_utils import validate_generator_output  # noqa: E402
 from tests.backends.skyrl_train.sample_support_helpers import csr, dense  # noqa: E402
@@ -158,13 +161,14 @@ def harbor_cfg() -> dict:
         return yaml.safe_load(f)
 
 
-def batch(*scripts: str, repetitions: int = 1) -> dict:
+def batch(*scripts: str, repetitions: int = 1, phase: str = "train") -> dict:
     prompts, ids = [], []
     for script in scripts:
         for repetition in range(repetitions):
             prompts.append(script)
             ids.append(TrajectoryID(instance_id=script, repetition_id=repetition))
-    return {"prompts": prompts, "trajectory_ids": ids, "batch_metadata": SimpleNamespace(global_step=3)}
+    metadata = SimpleNamespace(global_step=3, training_phase=phase)
+    return {"prompts": prompts, "trajectory_ids": ids, "batch_metadata": metadata}
 
 
 @pytest_asyncio.fixture
@@ -172,7 +176,9 @@ async def generator(skycap):
     """Makes generators against the test's skycap, and closes each one's pool when the test ends."""
     made = []
 
-    def make(train_paths: str = "all", check_first_batch: bool = True, **cfg) -> HarborSkycapGenerator:
+    def make(
+        train_paths: str = "all", check_first_batch: bool = True, first_batch_size: int | None = None, **cfg
+    ) -> HarborSkycapGenerator:
         made.append(
             HarborSkycapGenerator(
                 generator_cfg(**cfg),
@@ -181,6 +187,7 @@ async def generator(skycap):
                 SimpleNamespace(weight_version=7),
                 train_paths=train_paths,
                 check_first_batch=check_first_batch,
+                first_batch_size=first_batch_size,
             )
         )
         return made[-1]
@@ -224,7 +231,8 @@ async def test_a_linear_trial_is_one_complete_multi_turn_row(skycap, router, tri
         assert (row[0] == token) if trained else (row == -1).all()
     # The router saw the trajectory as one session, salted, with the imposed top_k, and was told when it ended.
     assert len(set(router.sessions)) == 1 and router.released == router.sessions[:1]
-    assert all(r["cache_salt"] and r["sampling_params"]["top_k"] == TOP_K for r in router.requests)
+    salt = build_vllm_cache_salt(7, "policy")
+    assert all(r["cache_salt"] == salt and r["sampling_params"]["top_k"] == TOP_K for r in router.requests)
 
 
 @pytest.mark.asyncio
@@ -397,7 +405,8 @@ async def test_the_harness_is_pointed_at_skycap_not_the_engine(skycap, trials, g
 
     assert kwargs["api_base"].startswith(f"{skycap.url}/t/")
     assert "collect_rollout_details" not in kwargs
-    assert kwargs["llm_kwargs"]["api_key"] and kwargs["llm_kwargs"]["extra_body"]["cache_salt"]
+    # The salt goes to skycap with the trajectory, not through the agent.
+    assert kwargs["llm_kwargs"]["api_key"] and "extra_body" not in kwargs["llm_kwargs"]
 
 
 @pytest.mark.parametrize("fraction, sibling_trains", [(TIMEOUT_MASK_INSTANCE_FRACTION, False), (1.0, True)])
@@ -515,25 +524,45 @@ async def test_a_trial_with_no_captured_tokens_is_retried_then_masked_not_reward
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "batches, check, stops",
+    "batches, size, check, stops",
     [
-        ([("silent",)], True, True),
-        ([("silent",)], False, False),
-        ([("silent", "linear")], True, False),
-        ([("linear",), ("silent",)], True, False),
+        ([("silent",)], None, True, 1),
+        ([("silent",)], None, False, None),
+        ([("silent", "linear")], None, True, None),
+        ([("linear",), ("silent",)], None, True, None),
+        ([("eval:silent",), ("linear",)], None, True, None),
+        # The fully-async trainer generates one group per call: the check spans the batch's calls.
+        ([("silent",), ("silent",)], 2, True, 2),
+        ([("silent",), ("linear",), ("silent",)], 2, True, None),
     ],
-    ids=["nothing trains", "check off", "one trajectory trains", "a later batch"],
+    ids=[
+        "nothing trains",
+        "check off",
+        "one trajectory trains",
+        "a later batch",
+        "eval doesn't count",
+        "no group of the batch trains",
+        "one group of the batch trains",
+    ],
 )
-async def test_a_first_batch_with_nothing_to_train_stops_the_run(skycap, trials, generator, batches, check, stops):
-    gen = generator(check_first_batch=check)
+async def test_a_first_batch_with_nothing_to_train_stops_the_run(
+    skycap, trials, generator, batches, size, check, stops
+):
+    gen = generator(check_first_batch=check, first_batch_size=size)
+
+    def generate(scripts):
+        phase, _, script = scripts[0].rpartition(":")
+        return gen.generate(batch(script, *scripts[1:], phase=phase or "train"), disable_tqdm=True)
+
     *earlier, last = batches
     for scripts in earlier:
-        await gen.generate(batch(*scripts), disable_tqdm=True)
+        await generate(scripts)
     if stops:
-        with pytest.raises(RuntimeError, match=r"first batch \(1\).*~/trials.*skycap\.check_first_batch=false"):
-            await gen.generate(batch(*last), disable_tqdm=True)
+        message = rf"first batch \({stops}\).*~/trials.*skycap\.check_first_batch=false"
+        with pytest.raises(RuntimeError, match=message):
+            await generate(last)
     else:
-        out = await gen.generate(batch(*last), disable_tqdm=True)
+        out = await generate(last)
         assert len(out["trajectory_ids"]) == len(last)
 
 
@@ -651,6 +680,41 @@ def test_the_driver_raises_its_open_file_limit_for_the_trials(monkeypatch, soft,
     monkeypatch.setattr(resource, "setrlimit", lambda _, limits: calls.append(limits))
     main_harbor_skycap._raise_open_file_limit()
     assert calls == ([] if raised_to is None else [(raised_to, hard)])
+
+
+@pytest.mark.parametrize("fully_async", [False, True], ids=["sync", "fully async"])
+def test_the_flag_picks_the_trainer_and_both_keep_skycaps_wiring(monkeypatch, fully_async) -> None:
+    from examples.train_integrations.harbor_skycap.entrypoints import main_harbor_skycap
+    from skyrl.integration.harbor_skycap.record_index import SkycapRecordIndex
+
+    class Trainer:
+        def __init__(self, **kwargs) -> None:
+            self.callbacks = []
+
+        def add_callback(self, callback) -> None:
+            self.callbacks.append(callback)
+
+    sync_cls, async_cls = type("Sync", (Trainer,), {}), type("Async", (Trainer,), {})
+    monkeypatch.setattr(main_harbor_skycap, "RayPPOTrainer", sync_cls)
+    monkeypatch.setattr(main_harbor_skycap, "FullyAsyncRayPPOTrainer", async_cls)
+    monkeypatch.setattr(main_harbor_skycap, "start_skycap", lambda cfg, url: SimpleNamespace(urls=["http://skycap"]))
+    monkeypatch.setattr(main_harbor_skycap, "HarborSkycapGenerator", lambda **kwargs: SimpleNamespace(**kwargs))
+    cfg = main_harbor_skycap.HarborSkycapConfig()
+    cfg.trainer.logger = "wandb"
+    cfg.trainer.fully_async.enabled = fully_async
+    cfg.trainer.train_batch_size, cfg.generator.n_samples_per_prompt = 8, 32
+    exp = object.__new__(main_harbor_skycap.HarborSkycapExp)
+    exp.cfg = cfg
+
+    engines = SimpleNamespace(get_endpoint_url=lambda: "http://router")
+    generator = exp.get_generator(cfg, None, engines)
+    trainer = exp.get_trainer(cfg, None, None, None, None, engines, generator, None)
+
+    assert type(trainer) is (async_cls if fully_async else sync_cls)
+    (callback,) = trainer.callbacks
+    assert isinstance(callback, SkycapRecordIndex) and callback.fully_async is fully_async
+    # The first-batch check covers a training batch's trajectories, however many calls they arrive in.
+    assert generator.first_batch_size == 8 * 32
 
 
 def test_the_engine_rejects_support_that_does_not_cover_the_completion() -> None:
