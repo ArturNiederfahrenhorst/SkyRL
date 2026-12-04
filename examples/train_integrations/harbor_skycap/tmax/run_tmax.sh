@@ -4,19 +4,30 @@
 #
 #   SANDBOX_OWNER=<you> bash examples/train_integrations/harbor_skycap/tmax/run_tmax.sh [extra overrides...]
 #
-# Defaults: Tmax's algorithm (full fine-tuning at LR 1e-6, an FP32 LM head, DPPO at 0.1, token-level loss, no
-# top-k) at a smoke-run scale: Qwen3.5-2B, 2 GPUs colocated, 8 tasks x 8 samples per step, 16 steps, 64k context,
-# TB-Lite x 1 before the first step and after the last. Prepares the tasks once (prepare_tmax.py) under DATA_ROOT.
+# Defaults: Tmax's 4B run: Qwen3.5-4B, full fine-tuning at LR 1e-6, an FP32 LM head, DPPO at 0.1, token-level loss,
+# no top-k, 8 tasks x 32 samples per step, 500 steps, a 67,584-token context; TB-Lite x 1 before the first step and
+# after the last. It runs on 2 GPUs colocated unless NUM_NODES and NUM_GPUS say otherwise. A smoke run on a small
+# machine: MODEL=Qwen/Qwen3.5-2B GROUP_SIZE=8 STEPS=16 MAX_MODEL_LEN=65536. Prepares the tasks once (prepare_tmax.py)
+# under DATA_ROOT.
 #
-#   MODEL                      the policy (default Qwen/Qwen3.5-2B); skycap needs a renderer for its exact name
+#   MODEL                      the policy (default Qwen/Qwen3.5-4B, Tmax's 4B base: hamishivi/Qwen3.5-4B has the same
+#                              weights); skycap needs a renderer for its exact name
 #   LORA_RANK, LORA_ALPHA      LoRA rank and alpha (default 0: full fine-tuning, as Tmax; alpha 32)
 #   LR                         learning rate (default 1e-6 for full fine-tuning, as Tmax; 1e-4 with LoRA)
-#   NUM_PROMPTS, GROUP_SIZE    tasks per step and samples per task (default 8 x 8)
-#   STEPS                      training steps (default 16); tasks are drawn from all of Tmax, shuffled with SEED
+#   NUM_PROMPTS, GROUP_SIZE    tasks per step and samples per task (default 8 x 32, as Tmax)
+#   STEPS                      training steps (default 500: Tmax's 128,000 episodes at 256 per step); tasks are drawn
+#                              from all of Tmax, shuffled with SEED
 #   SEED                       the trainer's seed, which also fixes the task order (default 42)
-#   MAX_MODEL_LEN              context length, prompt and completions (default 65536)
+#   MAX_MODEL_LEN              context length, prompt and completions (default 67584: Tmax's 2,048-token prompt limit
+#                              plus its 65,536-token response budget)
 #   TURN_TOKENS, AGENT_STEPS   Vanillux2's max tokens per reply and model calls per trial (default 16384, 64)
 #   AGENT_TIMEOUT_SEC          wall time per trial (default: the task's own, 600 s for Tmax)
+#   VERIFIER_TIMEOUT_SEC       the verifier's time limit (default 600, Tmax's test_timeout; the tasks' own is 300)
+#   SANDBOX_CPUS, SANDBOX_MEMORY_MB   sandbox size (default 2 CPUs and 4096 MB, as Tmax's Docker sandboxes for
+#                              memory). Tmax sets no CPU limit; the tasks' own is 1 CPU. 2 doubles that while keeping
+#                              the shared Daytona org's total in reach; raise it if the org has room
+#   AGENT_IMPORT_PATH          the Harbor agent (default Vanillux2Agent.agent:Vanillux2Agent, Tmax's, pinned)
+#   WEIGHT_DECAY               AdamW weight decay (default 0.0, Tmax's; SkyRL's default is 0.01)
 #   TOP_K                      sampling top-k (default -1, none, as Tmax; 64 with CENTER=1, since score centering
 #                              needs it > 1). Temperature and top-p are 1.0. skycap imposes these on every call,
 #                              eval included
@@ -32,6 +43,9 @@
 #                              gap on a model that solves almost nothing
 #   DPPO_DELTA                 DPPO's binary total-variation threshold, both sides (default 0.1, Tmax's; SkyRL's
 #                              ApexAgents recipe uses 0.15)
+#   DPPO_RATIO_CAP             cap on each token's gradient weight, the importance ratio current / sampling
+#                              probability (default 10, Tmax's). The recipe's own loss, dppo_capped (dppo_capped.py,
+#                              through main_tmax.py); 0 uses SkyRL's uncapped dppo. A cap excludes CENTER=1
 #   LOSS_REDUCTION             token_mean (default, Tmax's token-level loss) or prompt_mean (SkyRL's default)
 #   EVAL_TRIALS               TB-Lite trials per task (default 1; Tmax uses 3); 0 turns eval off
 #   EVAL_INTERVAL              steps between TB-Lite evals (default STEPS: before the first step and after the last)
@@ -71,9 +85,13 @@
 #                              /usr/local/cuda): the pip wheels' nvcc and headers don't match
 #   ENGINE_INIT_KWARGS         extra vLLM engine kwargs as a JSON object
 #   DATA_ROOT                  where prepare_tmax.py writes tmax/ and tblite/ (default ~/data/tmax)
-#
-# Synchronous training only: the generator's cache salt never reaches Vanillux2 (it takes no llm_kwargs), which
-# is a no-op here because a synchronous weight sync resets vLLM's prefix cache, but not under fully-async training.
+#   ASYNC=0|1                  1: fully asynchronous training, as Tmax: samples up to ASYNC_STALENESS steps old (default
+#                              4, Tmax's async_steps), weights synced to the engines while rollouts run, and groups
+#                              whose samples all scored the same replaced by new ones (sample_full_batch). Training
+#                              and inference then use separate GPUs: TRAIN_NODES nodes train (default 1) and the
+#                              rest of NUM_NODES serve. ASYNC_WORKERS groups are generated at once (default 16,
+#                              between 8 and 40 for 8 tasks per step); MAX_CONCURRENCY still caps the sandboxes.
+#                              Default 0: synchronous and colocated
 #
 # Needs: the GPUs, `DAYTONA_API_KEY=...` in DAYTONA_KEY_FILE, optionally WANDB_API_KEY (or WANDB_KEY_FILE), and
 # git (uv installs Tmax's harness from GitHub).
@@ -89,25 +107,35 @@ HERE=examples/train_integrations/harbor_skycap/tmax
 : "${SANDBOX_OWNER:?set SANDBOX_OWNER, the owner label every sandbox of this run carries}"
 DAYTONA_KEY_FILE="${DAYTONA_KEY_FILE:-$HOME/.config/skyrl/daytona.env}"
 WANDB_KEY_FILE="${WANDB_KEY_FILE:-$HOME/default/wandb_key.key}"
-MODEL="${MODEL:-Qwen/Qwen3.5-2B}"
+MODEL="${MODEL:-Qwen/Qwen3.5-4B}"
 SERVED_MODEL_NAME="${SERVED_MODEL_NAME:-$(basename "$MODEL")}"
 LORA_RANK="${LORA_RANK:-0}"
 LORA_ALPHA="${LORA_ALPHA:-32}"
 LR="${LR:-$([[ "$LORA_RANK" == 0 ]] && echo 1.0e-6 || echo 1.0e-4)}"
 NUM_PROMPTS="${NUM_PROMPTS:-8}"
-GROUP_SIZE="${GROUP_SIZE:-8}"
-STEPS="${STEPS:-16}"
+GROUP_SIZE="${GROUP_SIZE:-32}"
+STEPS="${STEPS:-500}"
 SEED="${SEED:-42}"
-MAX_MODEL_LEN="${MAX_MODEL_LEN:-65536}"
+MAX_MODEL_LEN="${MAX_MODEL_LEN:-67584}"
 TURN_TOKENS="${TURN_TOKENS:-16384}"
 AGENT_STEPS="${AGENT_STEPS:-64}"
 AGENT_TIMEOUT_SEC="${AGENT_TIMEOUT_SEC:-null}"
+VERIFIER_TIMEOUT_SEC="${VERIFIER_TIMEOUT_SEC:-600}"
+SANDBOX_CPUS="${SANDBOX_CPUS:-2}"
+AGENT_IMPORT_PATH="${AGENT_IMPORT_PATH:-Vanillux2Agent.agent:Vanillux2Agent}"
+ASYNC="${ASYNC:-0}"
+ASYNC_STALENESS="${ASYNC_STALENESS:-4}"
+ASYNC_WORKERS="${ASYNC_WORKERS:-16}"
+TRAIN_NODES="${TRAIN_NODES:-1}"
+SANDBOX_MEMORY_MB="${SANDBOX_MEMORY_MB:-4096}"
+WEIGHT_DECAY="${WEIGHT_DECAY:-0.0}"
 FP8="${FP8:-0}"
 CENTER="${CENTER:-0}"
 TOP_K="${TOP_K:-$([[ "$CENTER" == 1 ]] && echo 64 || echo -1)}"
 FP32_HEAD="${FP32_HEAD:-1}"
 ZERO_VARIANCE_FILTER="${ZERO_VARIANCE_FILTER:-true}"
 DPPO_DELTA="${DPPO_DELTA:-0.1}"
+DPPO_RATIO_CAP="${DPPO_RATIO_CAP:-10}"
 LOSS_REDUCTION="${LOSS_REDUCTION:-token_mean}"
 EVAL_TRIALS="${EVAL_TRIALS:-1}"
 EVAL_INTERVAL="${EVAL_INTERVAL:-$STEPS}"
@@ -116,12 +144,13 @@ MAX_CKPTS="${MAX_CKPTS:-2}"
 NUM_NODES="${NUM_NODES:-1}"
 NUM_GPUS="${NUM_GPUS:-2}"
 TP_SIZE="${TP_SIZE:-1}"
-NUM_ENGINES="${NUM_ENGINES:-$((NUM_NODES * NUM_GPUS / TP_SIZE))}"
+INFER_NODES=$(( ASYNC == 1 ? NUM_NODES - TRAIN_NODES : NUM_NODES ))
+NUM_ENGINES="${NUM_ENGINES:-$((INFER_NODES * NUM_GPUS / TP_SIZE))}"
 RAY_CLUSTER="${RAY_CLUSTER:-local}"
 GDN_PREFILL="${GDN_PREFILL:-triton}"
 MEGATRON_TP="${MEGATRON_TP:-$([[ "$LORA_RANK" == 0 && "$NUM_GPUS" -ge 2 ]] && echo 2 || echo 1)}"
 MEGATRON_PP="${MEGATRON_PP:-1}"
-GPU_MEMORY_UTILIZATION="${GPU_MEMORY_UTILIZATION:-0.6}"
+GPU_MEMORY_UTILIZATION="${GPU_MEMORY_UTILIZATION:-$([[ "$ASYNC" == 1 ]] && echo 0.85 || echo 0.6)}"
 MAX_CONCURRENCY="${MAX_CONCURRENCY:-64}"
 SANDBOX_IDLE_MINUTES="${SANDBOX_IDLE_MINUTES:-30}"
 AUTO_SNAPSHOT="${AUTO_SNAPSHOT:-0}"
@@ -201,6 +230,39 @@ case "$CENTER" in
      ) ;;
   *) echo "CENTER must be 0 or 1, got $CENTER" >&2; exit 1 ;;
 esac
+# Tmax's ratio cap needs the recipe's own loss, registered by main_tmax.py before SkyRL starts.
+if [[ "$DPPO_RATIO_CAP" == 0 ]]; then
+  POLICY_LOSS=dppo
+else
+  [[ "$CENTER" == 1 ]] && { echo "CENTER=1 needs DPPO_RATIO_CAP=0: score centering supports only SkyRL's built-in dppo" >&2; exit 1; }
+  POLICY_LOSS=dppo_capped
+fi
+export DPPO_RATIO_CAP
+case "$ASYNC" in
+  0) PLACEMENT_ARGS=(
+       trainer.placement.colocate_all=true
+       trainer.placement.policy_num_nodes="$NUM_NODES"
+       trainer.placement.policy_num_gpus_per_node="$NUM_GPUS"
+       trainer.placement.ref_num_nodes="$NUM_NODES"
+       trainer.placement.ref_num_gpus_per_node="$NUM_GPUS"
+     ) ;;
+  # The trainer and the engines on separate GPUs (fully-async training can't colocate). zero_variance_filter
+  # stays on: sample_full_batch is its async form, replacing filtered groups with new ones.
+  1) (( INFER_NODES >= 1 )) || { echo "ASYNC=1 needs NUM_NODES > TRAIN_NODES, got $NUM_NODES and $TRAIN_NODES" >&2; exit 1; }
+     [[ "$ZERO_VARIANCE_FILTER" == true ]] || { echo "ASYNC=1 needs ZERO_VARIANCE_FILTER=true (sample_full_batch)" >&2; exit 1; }
+     PLACEMENT_ARGS=(
+       trainer.placement.colocate_all=false
+       trainer.placement.policy_num_nodes="$TRAIN_NODES"
+       trainer.placement.policy_num_gpus_per_node="$NUM_GPUS"
+       trainer.placement.ref_num_nodes="$TRAIN_NODES"
+       trainer.placement.ref_num_gpus_per_node="$NUM_GPUS"
+       trainer.fully_async.enabled=true
+       trainer.fully_async.max_staleness_steps="$ASYNC_STALENESS"
+       trainer.fully_async.sample_full_batch=true
+       trainer.fully_async.num_parallel_generation_workers="$ASYNC_WORKERS"
+     ) ;;
+  *) echo "ASYNC must be 0 or 1, got $ASYNC" >&2; exit 1 ;;
+esac
 case "$FP32_HEAD" in
   0) ;;
   1) SWITCH_ARGS+=(
@@ -254,11 +316,11 @@ case "$RAY_CLUSTER" in
   *) echo "RAY_CLUSTER must be local or existing, got $RAY_CLUSTER" >&2; exit 1 ;;
 esac
 echo "==> $RUN_NAME in $RUN_DIR: $MODEL ($([[ "$LORA_RANK" == 0 ]] && echo "full fine-tuning" || echo "LoRA r$LORA_RANK"), LR $LR), $NUM_PROMPTS tasks x $GROUP_SIZE samples, $STEPS steps, FP8=$FP8 CENTER=$CENTER FP32_HEAD=$FP32_HEAD GDN_PREFILL=$GDN_PREFILL"
-echo "==> $NUM_NODES node(s) x $NUM_GPUS GPUs, $NUM_ENGINES vLLM engines (TP $TP_SIZE), Megatron TP $MEGATRON_TP, Ray cluster: $RAY_CLUSTER"
+echo "==> $NUM_NODES node(s) x $NUM_GPUS GPUs, $NUM_ENGINES vLLM engines (TP $TP_SIZE), Megatron TP $MEGATRON_TP, Ray cluster: $RAY_CLUSTER, ASYNC=$ASYNC (train nodes: $([[ "$ASYNC" == 1 ]] && echo "$TRAIN_NODES" || echo all, colocated)), loss $POLICY_LOSS"
 echo "==> sandboxes labelled owner=$SANDBOX_OWNER run=$RUN_NAME, at most $MAX_CONCURRENCY at once, deleted after ${SANDBOX_IDLE_MINUTES}m idle"
 
 uv run --isolated --extra megatron --extra harbor --extra skycap "${TMAX_WITH[@]}" \
-  -m examples.train_integrations.harbor_skycap.entrypoints.main_harbor_skycap \
+  -m examples.train_integrations.harbor_skycap.tmax.main_tmax \
   data.train_data="['$DATA_ROOT/tmax']" \
   trainer.policy.model.path="$MODEL" \
   trainer.policy.language_model_only=true \
@@ -278,13 +340,14 @@ uv run --isolated --extra megatron --extra harbor --extra skycap "${TMAX_WITH[@]
   trainer.resume_mode=latest \
   harbor_trial_config.trials_dir="$RUN_DIR/trials" \
   harbor_trial_config.agent.name=null \
-  harbor_trial_config.agent.import_path=Vanillux2Agent.agent:Vanillux2Agent \
+  harbor_trial_config.agent.import_path="$AGENT_IMPORT_PATH" \
   harbor_trial_config.agent.override_timeout_sec="$AGENT_TIMEOUT_SEC" \
   harbor_trial_config.agent.kwargs.max_steps="$AGENT_STEPS" \
   harbor_trial_config.agent.kwargs.max_tokens="$TURN_TOKENS" \
-  harbor_trial_config.environment.override_cpus=null \
-  harbor_trial_config.environment.override_memory_mb=null \
+  harbor_trial_config.environment.override_cpus="$SANDBOX_CPUS" \
+  harbor_trial_config.environment.override_memory_mb="$SANDBOX_MEMORY_MB" \
   harbor_trial_config.environment.override_storage_mb=null \
+  harbor_trial_config.verifier.override_timeout_sec="$VERIFIER_TIMEOUT_SEC" \
   harbor_trial_config.environment.kwargs.labels.owner="$SANDBOX_OWNER" \
   harbor_trial_config.environment.kwargs.labels.project=skyrl-tmax \
   harbor_trial_config.environment.kwargs.labels.run="$RUN_NAME" \
@@ -319,7 +382,7 @@ uv run --isolated --extra megatron --extra harbor --extra skycap "${TMAX_WITH[@]
   trainer.micro_train_batch_size_per_gpu=1 \
   trainer.update_epochs_per_batch=1 \
   trainer.algorithm.advantage_estimator=grpo \
-  trainer.algorithm.policy_loss_type=dppo \
+  trainer.algorithm.policy_loss_type="$POLICY_LOSS" \
   trainer.algorithm.dppo.delta_low="$DPPO_DELTA" \
   trainer.algorithm.dppo.delta_high="$DPPO_DELTA" \
   trainer.algorithm.loss_reduction="$LOSS_REDUCTION" \
@@ -330,6 +393,7 @@ uv run --isolated --extra megatron --extra harbor --extra skycap "${TMAX_WITH[@]
   trainer.policy.model.lora.rank="$LORA_RANK" \
   trainer.policy.model.lora.alpha="$LORA_ALPHA" \
   trainer.policy.optimizer_config.lr="$LR" \
+  trainer.policy.optimizer_config.weight_decay="$WEIGHT_DECAY" \
   trainer.strategy=megatron \
   trainer.policy.megatron_config.tensor_model_parallel_size="$MEGATRON_TP" \
   trainer.policy.megatron_config.pipeline_model_parallel_size="$MEGATRON_PP" \
@@ -338,11 +402,7 @@ uv run --isolated --extra megatron --extra harbor --extra skycap "${TMAX_WITH[@]
   trainer.policy.megatron_config.transformer_config_kwargs.recompute_method=uniform \
   trainer.policy.megatron_config.transformer_config_kwargs.recompute_num_layers=1 \
   trainer.fused_lm_head_logprob=true \
-  trainer.placement.colocate_all=true \
-  trainer.placement.policy_num_nodes="$NUM_NODES" \
-  trainer.placement.policy_num_gpus_per_node="$NUM_GPUS" \
-  trainer.placement.ref_num_nodes="$NUM_NODES" \
-  trainer.placement.ref_num_gpus_per_node="$NUM_GPUS" \
+  "${PLACEMENT_ARGS[@]}" \
   "${EVAL_ARGS[@]}" \
   "${SWITCH_ARGS[@]}" \
   ${SANDBOX_ARGS[@]+"${SANDBOX_ARGS[@]}"} \

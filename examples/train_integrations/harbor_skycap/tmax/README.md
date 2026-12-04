@@ -10,9 +10,10 @@ SANDBOX_OWNER=<you> DAYTONA_KEY_FILE=<file with DAYTONA_API_KEY=...> \
   bash examples/train_integrations/harbor_skycap/tmax/run_tmax.sh
 ```
 
-Defaults: Tmax's algorithm (below) at a smoke-run scale: Qwen3.5-2B, full fine-tuning, 2 GPUs colocated, 8 tasks ×
-8 samples per step, 16 steps, 64k context, TB-Lite × 1 before the first step and after the last. `run_tmax.sh` lists
-every knob. It is Megatron-only: Qwen3.5's 248k-token vocabulary needs `trainer.fused_lm_head_logprob=true`, and
+Defaults: Tmax's 4B run with its algorithm (below): Qwen3.5-4B, full fine-tuning, 8 tasks × 32 samples per step, 500
+steps, a 67,584-token context, TB-Lite × 1 before the first step and after the last, on 2 GPUs colocated unless
+`NUM_NODES` and `NUM_GPUS` say otherwise. For a smoke run on a small machine, set
+`MODEL=Qwen/Qwen3.5-2B GROUP_SIZE=8 STEPS=16 MAX_MODEL_LEN=65536`. `run_tmax.sh` lists every knob. It is Megatron-only: Qwen3.5's 248k-token vocabulary needs `trainer.fused_lm_head_logprob=true`, and
 FP8 rollouts need serialized FP8 weight sync, both of which only the Megatron backend has.
 
 ## The tasks
@@ -36,8 +37,12 @@ nothing else. Each sandbox then builds its task's Dockerfile. With `AUTO_SNAPSHO
 Daytona snapshot per task environment and starts every sandbox of that task from it, so each task image is pulled
 from Docker Hub once; that needs a Daytona key allowed to create snapshots.
 
-The sandboxes get each task's own resources and timeouts (Tmax: 1 CPU, 2 GB, 600 s for the agent, 300 s for the
-verifier): the script clears the 1 CPU / 1 GB / 1200 s overrides of the shared Harbor defaults.
+The script clears the 1 CPU / 1 GB / 1200 s overrides of the shared Harbor defaults and sets Tmax's own training
+values where the task files differ: each task's 600 s for the agent, 600 s for the verifier (`VERIFIER_TIMEOUT_SEC`;
+the task files say 300) and 4 GB of memory (`SANDBOX_MEMORY_MB`; the task files say 2 GB). Tmax's Docker sandboxes
+have no CPU limit; here a sandbox keeps the task's 1 CPU unless `SANDBOX_CPUS` raises it, which is limited by what
+the shared Daytona org can hold. Tmax also caps each command's address space at 2 GiB (`ulimit -v`), which Vanillux2
+does not.
 
 ## The harness
 
@@ -60,7 +65,8 @@ but it would not be under fully-async training.
 | Setting | Value | From |
 | --- | --- | --- |
 | Fine-tuning | full, LR 1e-6, Megatron tensor parallelism 2 on 2+ GPUs (`LORA_RANK=32` for LoRA, LR 1e-4) | Tmax |
-| Loss | DPPO, binary TV, δ 0.1 / 0.1 | Tmax |
+| Optimizer | AdamW, weight decay 0 (`WEIGHT_DECAY`; SkyRL's default is 0.01), gradient clipping at 1.0 | Tmax |
+| Loss | DPPO, binary TV, δ 0.1 / 0.1, each token's importance weight capped at 10 (`DPPO_RATIO_CAP`) | Tmax |
 | Advantage, aggregation | GRPO without std normalization (mean-centered), `token_mean` | Tmax |
 | Zero-variance groups | masked (`zero_variance_filter=true`) | Tmax |
 | LM head | logits in fp32 in the trainer and in vLLM (`FP32_HEAD=1`) | Tmax |
@@ -75,9 +81,15 @@ which keeps the logits in fp32 accumulators), vLLM with `engine_init_kwargs.hf_o
 (`torch.mm` with an fp32 output). Tmax instead keeps the head's weights in fp32 on both sides. Either way the
 trainer and the sampler compute the same fp32 logits, up to summation order.
 
+The cap is the recipe's own loss, `dppo_capped` (`dppo_capped.py`, registered by the recipe's entrypoint
+`main_tmax.py`): SkyRL's `dppo` weights each kept token's gradient by the uncapped ratio, while Tmax and DPPO's
+reference implementation use `min(ratio, 10)`. `DPPO_RATIO_CAP=0` falls back to SkyRL's `dppo`; score centering
+(`CENTER=1`) needs that fallback. With `dppo_capped`, synchronous training also runs the old-logprobs forward pass
+that SkyRL skips for its built-in `dppo`; the loss doesn't read it.
+
 Still different from Tmax: Tmax trains fully asynchronously (up to 4 steps stale) with active sampling, which
-refills the batch after dropping zero-variance groups, and caps DPPO's importance weight at 10. Here training is
-synchronous, zero-variance groups are only dropped, and the weight is uncapped.
+refills the batch after dropping zero-variance groups. Here training is synchronous and zero-variance groups are
+only dropped.
 
 `FP8=1` sends FP8 rollout weights (`fp8_weight_sync_mode=blockwise`; LoRA stays merged so every sync carries
 full weights). `CENTER=1` turns on sample-support replay and score centering. The two are independent switches,
