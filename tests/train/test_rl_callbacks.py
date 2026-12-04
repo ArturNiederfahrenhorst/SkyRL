@@ -70,6 +70,7 @@ class RecorderCallback(TrainingCallback):
                     "steps_per_epoch": ci.steps_per_epoch,
                     "has_batch": ci.batch is not None,
                     "trajectory_ids": ci.trajectory_ids,
+                    "dropped_trajectory_ids": ci.dropped_trajectory_ids,
                     "has_metrics": ci.metrics is not None,
                     "metrics_keys": sorted((ci.metrics or {}).keys()),
                     "has_logs": ci.logs is not None,
@@ -475,10 +476,17 @@ def test_callbacks_fire_during_fully_async_training(monkeypatch):
 
     monkeypatch.setattr(trainer, "init_weight_sync_state", lambda: None)
     monkeypatch.setattr(trainer, "_run_generate_for_a_group_loop", AsyncMock(return_value=None))
-    step_groups = iter([["uid-0", "uid-1"], ["uid-2", "uid-3"]])
+    # Step 2 also drops a group, as sample_full_batch does with a zero-variance one.
+    step_groups = iter([(["uid-0", "uid-1"], []), (["uid-2", "uid-3"], ["uid-4"])])
+
+    def _group(uid):
+        return SimpleNamespace(
+            uid=uid, generator_output={"trajectory_ids": [TrajectoryID(uid, 0), TrajectoryID(uid, 1)]}
+        )
 
     async def _collect(*_args, **_kwargs):
-        return [SimpleNamespace(uid=uid) for uid in next(step_groups)], [], False
+        kept, dropped = next(step_groups)
+        return [_group(uid) for uid in kept], [_group(uid) for uid in dropped], False
 
     monkeypatch.setattr(trainer, "_collect_generation_mini_batch", _collect)
     monkeypatch.setattr(
@@ -529,6 +537,17 @@ def test_callbacks_fire_during_fully_async_training(monkeypatch):
     for snap in snaps_by_event["on_step_end"]:
         assert snap["has_batch"], "on_step_end should see the training batch"
         assert "policy_loss" in snap["metrics_keys"], snap["metrics_keys"]
+    # Each step names the trajectories of the groups it trained and of those it dropped, row by row.
+    assert [
+        (
+            [(t.instance_id, t.repetition_id) for t in snap["trajectory_ids"]],
+            [(t.instance_id, t.repetition_id) for t in snap["dropped_trajectory_ids"]],
+        )
+        for snap in snaps_by_event["on_step_end"]
+    ] == [
+        ([("uid-0", 0), ("uid-0", 1), ("uid-1", 0), ("uid-1", 1)], []),
+        ([("uid-2", 0), ("uid-2", 1), ("uid-3", 0), ("uid-3", 1)], [("uid-4", 0), ("uid-4", 1)]),
+    ]
     assert [snap["global_step"] for snap in snaps_by_event["on_eval_end"]] == [0, 1, 2]
     assert set(snaps_by_event["on_log"][0]["logs_keys"]) == {"eval/score"}
     # One on_log per step carries the step's metrics, eval metrics and timings together.
