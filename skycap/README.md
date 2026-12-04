@@ -311,6 +311,10 @@ written, without samples, and a later `finish` runs the rule again.
 `pool.trajectory(meta, paths=...)` sets the rule a trajectory is finished
 with, including when its block raises before finishing.
 
+A `cache_salt` in a trajectory's `meta` is sent with every engine call of that
+trajectory (tokens mode), so the engine's prefix cache is keyed on it whether or
+not the harness forwards one; a `cache_salt` in a request body overrides it.
+
 ## The record
 
 Each trajectory is written once, when it ends (finish, idle TTL or graceful
