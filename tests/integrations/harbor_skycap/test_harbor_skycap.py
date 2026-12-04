@@ -3,6 +3,7 @@ server in token mode, which calls a mock SkyRL router."""
 
 import asyncio
 import re
+import resource
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -635,6 +636,21 @@ def test_the_servers_render_with_the_generators_chat_template_kwargs(monkeypatch
     cfg.generator.chat_template_kwargs = {"reasoning_effort": 0.9}
     main_harbor_skycap.start_skycap(cfg, "http://router")
     assert [settings["chat_template_kwargs"] for settings in started] == [None, {"reasoning_effort": 0.9}]
+
+
+@pytest.mark.parametrize(
+    "soft, hard, raised_to",
+    [(1024, 524288, 524288), (524288, 524288, None), (1024, resource.RLIM_INFINITY, 1 << 20)],
+    ids=["below-hard", "at-hard", "unlimited-hard"],
+)
+def test_the_driver_raises_its_open_file_limit_for_the_trials(monkeypatch, soft, hard, raised_to) -> None:
+    from examples.train_integrations.harbor_skycap.entrypoints import main_harbor_skycap
+
+    calls = []
+    monkeypatch.setattr(resource, "getrlimit", lambda _: (soft, hard))
+    monkeypatch.setattr(resource, "setrlimit", lambda _, limits: calls.append(limits))
+    main_harbor_skycap._raise_open_file_limit()
+    assert calls == ([] if raised_to is None else [(raised_to, hard)])
 
 
 def test_the_engine_rejects_support_that_does_not_cover_the_completion() -> None:
