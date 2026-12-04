@@ -1,6 +1,7 @@
 """TmaxTrainingAgent against a local bash run the way Harbor's Daytona environment runs an exec: `timeout <n> bash -c
 <script>`, reading stdout and stderr until both pipes close. That reader is what stalls on a backgrounded process
-that still holds the pipe. Needs Vanillux2Agent and rl_data (the Tmax repo) importable; no network, no LLM.
+that still holds the pipe. Needs Vanillux2Agent and rl_data (the Tmax repo) importable; no network. The LLM-call
+tests send real `litellm.acompletion` requests to a fake server on localhost.
 
 On macOS, which has no `setsid`, a two-line shim stands in for it. The memory-limit test runs on Linux only.
 """
@@ -12,10 +13,12 @@ import shutil
 import stat
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import pytest_asyncio
 import Vanillux2Agent.agent as vanillux2
 from harbor.environments.base import ExecResult
 from harbor.models.agent.context import AgentContext
@@ -178,3 +181,92 @@ async def test_run_reports_whether_it_submitted(tmp_path, environment, commands,
     assert context.metadata == {"submitted": submitted}
     timing = json.loads((tmp_path / "logs" / "timing.json").read_text())
     assert len(timing) == steps_logged  # a command timeout ends the run before its step is logged
+
+
+_CHAT_RESPONSE = {
+    "id": "x",
+    "object": "chat.completion",
+    "created": 0,
+    "model": "fake",
+    "choices": [
+        {
+            "index": 0,
+            "finish_reason": "tool_calls",
+            "message": {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {"id": "c", "type": "function", "function": {"name": "bash", "arguments": '{"command": "ls"}'}}
+                ],
+            },
+        }
+    ],
+    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+}
+
+
+@pytest_asyncio.fixture
+async def chat_server():
+    """An OpenAI-compatible server that answers each chat completion after 0.5 s, the first `fail_first` with a 500.
+    Records the request bodies and the peak number of requests in flight."""
+    from aiohttp import web
+
+    state = SimpleNamespace(bodies=[], inflight=0, peak=0, fail_first=0)
+
+    async def chat(request):
+        state.bodies.append(await request.json())
+        if state.fail_first:
+            state.fail_first -= 1
+            return web.json_response({"error": {"message": "overloaded"}}, status=500)
+        state.inflight += 1
+        state.peak = max(state.peak, state.inflight)
+        try:
+            await asyncio.sleep(0.5)
+        finally:
+            state.inflight -= 1
+        return web.json_response(_CHAT_RESPONSE)
+
+    app = web.Application()
+    app.router.add_post("/v1/chat/completions", chat)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    state.api_base = f"http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}/v1"
+    yield state
+    await runner.cleanup()
+
+
+async def test_llm_calls_are_not_limited_by_the_default_executor(tmp_path, environment, chat_server):
+    """16 trials' LLM calls are in flight at once with a 2-thread default executor: the requests are sent from the
+    event loop, not from executor threads as in Vanillux2's `asyncio.to_thread(litellm.completion)`."""
+    agent = await make_agent(tmp_path, environment, api_base=chat_server.api_base)
+    pool = ThreadPoolExecutor(max_workers=2)
+    asyncio.get_running_loop().set_default_executor(pool)
+    try:
+        async with asyncio.timeout(30):
+            responses = await asyncio.gather(
+                *[agent._query_with_retry("hosted_vllm/fake", [{"role": "user", "content": "hi"}]) for _ in range(16)]
+            )
+    finally:
+        pool.shutdown()
+    assert chat_server.peak == 16
+    assert {r.choices[0].message.tool_calls[0].function.name for r in responses} == {"bash"}
+
+
+async def test_llm_call_sends_vanillux2s_request_and_retries(tmp_path, environment, chat_server, monkeypatch):
+    monkeypatch.setattr(vanillux2, "RETRY_BASE_DELAY", 0.0)
+    chat_server.fail_first = 1
+    agent = await make_agent(tmp_path, environment, api_base=chat_server.api_base, top_k=20, max_tokens=64)
+    response = await agent._query_with_retry("hosted_vllm/fake", [{"role": "user", "content": "hi"}])
+    assert response.choices[0].message.tool_calls[0].function.name == "bash"
+    assert len(chat_server.bodies) == 2  # the 500, then the retry
+    body = chat_server.bodies[-1]
+    assert (body["model"], body["max_tokens"], body["temperature"], body["top_p"], body["top_k"]) == (
+        "fake",
+        64,
+        0.7,
+        0.95,
+        20,
+    )
+    assert [t["function"]["name"] for t in body["tools"]] == [t["function"]["name"] for t in vanillux2.TOOL_SCHEMAS]
