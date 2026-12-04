@@ -1081,7 +1081,6 @@ def test_valid_pd_role_init_kwargs_passes():
 )
 def test_pd_rejects_fully_async_prefix_cache_reset(enable_pd, fully_async, clear_kv_cache, prefix_caching, rejected):
     cfg = _pd_cfg_with_role_kwargs() if enable_pd else SkyRLTrainConfig()
-    cfg.trainer.placement.colocate_all = False
     cfg.trainer.fully_async.enabled = fully_async
     cfg.trainer.fully_async.clear_kv_cache_on_weight_sync = clear_kv_cache
     cfg.generator.inference_engine.enable_prefix_caching = prefix_caching
