@@ -10,6 +10,10 @@ run inside their sandbox (mini-swe-agent, ...) reach it through
         -m examples.train_integrations.harbor_skycap.entrypoints.main_harbor_skycap \\
         trainer.policy.model.path=Qwen/Qwen3-8B generator.inference_engine.served_model_name=policy \\
         generator.step_wise_trajectories=true data.train_data="['/path/to/harbor/tasks']" ...
+
+``trainer.fully_async.enabled=true`` trains with ``FullyAsyncRayPPOTrainer`` instead of the synchronous trainer:
+generation runs on its own GPUs, one group per ``generate`` call, while earlier groups train (README, "Fully-async
+training").
 """
 
 import asyncio
@@ -24,6 +28,8 @@ from loguru import logger
 from skycap.exposure import load_exposure
 from skycap.paths import BUILTIN_RULES, load_rule
 
+from skyrl.train.fully_async_trainer import FullyAsyncRayPPOTrainer
+from skyrl.train.trainer import RayPPOTrainer
 from skyrl.train.utils import validate_cfg
 from skyrl.train.utils.utils import initialize_ray
 
@@ -62,7 +68,8 @@ class SkycapWandbConfig:
     One version per step of the artifact ``skycap-records-<phase>-<run id>``, aliased ``<phase>-step-N`` and
     ``latest``, holding a ``step.json`` (every attempt, trained or superseded, and where its record is) and,
     for records in ``record_mirror``, a reference to each record file. No record bytes are uploaded.
-    Logging runs off the step and fails open."""
+    Under the fully-async trainer a step's version lists the groups that step trained or dropped, whichever
+    step generated them. Logging runs off the step and fails open."""
     phases: List[str] = field(default_factory=lambda: ["train"])
     """The training phases to index: ``train``, ``eval``. Each gets its own artifact."""
 
@@ -117,12 +124,14 @@ class SkycapConfig:
     by whoever learns a URL."""
     """How agents inside remote sandboxes reach the servers."""
     check_first_batch: bool = True
-    """Stop the run when not one trajectory of the generator's first batch has anything to train: the agents
-    never got a usable reply from skycap (no ``skycap.exposure`` for a remote sandbox, a tunnel that didn't come
-    up, a task without network, an agent that failed before its first call, every call rejected), or the path
-    rule kept no rows. Only the first batch is checked; a later batch that trains nothing is more likely an
-    outage the run recovers from. ``false`` trains on anyway, e.g. for an agent that never calls the model
-    (Harbor's ``oracle``, to debug a verifier)."""
+    """Stop the run when not one trajectory of the first training batch (``trainer.train_batch_size`` x
+    ``generator.n_samples_per_prompt`` train trajectories, however many ``generate`` calls they arrive in; eval's
+    don't count) has anything to train: the agents never got a usable reply from skycap (no ``skycap.exposure``
+    for a remote sandbox, a tunnel that didn't come up, a task without network, an agent that failed before its
+    first call, every call rejected), or the path rule kept no rows. Under the fully-async trainer, which
+    generates one group per call, one task that fails for its own reasons doesn't stop the run. Only the first
+    batch is checked; a later batch that trains nothing is more likely an outage the run recovers from. ``false``
+    trains on anyway, e.g. for an agent that never calls the model (Harbor's ``oracle``, to debug a verifier)."""
 
 
 @dataclass
@@ -216,13 +225,35 @@ class HarborSkycapExp(HarborExp):
             records=self.records,
             include_images=cfg.skycap.include_images,
             check_first_batch=cfg.skycap.check_first_batch,
+            first_batch_size=cfg.trainer.train_batch_size * cfg.generator.n_samples_per_prompt,
         )
         return self.generator
 
-    def get_trainer(self, *args, **kwargs):
-        trainer = super().get_trainer(*args, **kwargs)
+    def get_trainer(
+        self,
+        cfg,
+        tracker,
+        tokenizer,
+        train_dataset,
+        eval_dataset,
+        inference_engine_client,
+        generator,
+        colocate_pg,
+    ) -> RayPPOTrainer:
+        fully_async = cfg.trainer.fully_async.enabled
+        trainer_cls = FullyAsyncRayPPOTrainer if fully_async else RayPPOTrainer
+        trainer = trainer_cls(
+            cfg=cfg,
+            tracker=tracker,
+            tokenizer=tokenizer,
+            train_dataset=train_dataset,
+            eval_dataset=eval_dataset,
+            inference_engine_client=inference_engine_client,
+            generator=generator,
+            colocate_pg=colocate_pg,
+        )
         if self.records is not None:
-            trainer.add_callback(SkycapRecordIndex(self.records, self.cfg.skycap.wandb.phases))
+            trainer.add_callback(SkycapRecordIndex(self.records, cfg.skycap.wandb.phases, fully_async=fully_async))
         return trainer
 
     def run(self):

@@ -317,7 +317,9 @@ class TokensBackend:
             prompt_ids=planned.prompt_ids,
             sampling=sampling,
             model=model,
-            cache_salt=chat.body.get("cache_salt"),
+            # A harness's own salt wins; otherwise the one its trajectory was created with, which needs no
+            # cooperation from the harness.
+            cache_salt=chat.body.get("cache_salt") or trajectory.meta.get("cache_salt"),
             sampling_mask=self.sampling_mask,
             routes_from=routes_from,
             features=features,

@@ -44,7 +44,7 @@ from skyrl.backends.skyrl_train.utils.ppo_utils import (
     LOSSES_WITH_OLD_LOGPROBS,
     PolicyLossType,
 )
-from skyrl.train.generators.base import GeneratorOutput
+from skyrl.train.generators.base import GeneratorOutput, TrajectoryID
 from skyrl.train.generators.utils import (
     concatenate_generator_outputs,
     get_metrics_from_generator_output,
@@ -93,6 +93,17 @@ class GeneratedOutputGroup:
     global_step_when_scheduled: int
     group_completion_time_s: Optional[float] = None
     prompts: Optional[List[Any]] = None
+
+
+def _group_trajectory_ids(groups: List[GeneratedOutputGroup]) -> Optional[List[TrajectoryID]]:
+    """The trajectory of each row of ``groups``, in the order they are concatenated; None when a group has none."""
+    ids: List[TrajectoryID] = []
+    for group in groups:
+        group_ids = group.generator_output.get("trajectory_ids")
+        if group_ids is None:
+            return None
+        ids.extend(group_ids)
+    return ids
 
 
 @dataclass
@@ -721,7 +732,13 @@ class FullyAsyncRayPPOTrainer(RayPPOTrainer):
                             await self.async_train_dataloader.mark_consumed_uids(
                                 [g.uid for g in cur_generation_group_mini_batch]
                             )
-                        self._fire("on_step_end", batch=training_input, metrics=status)
+                        self._fire(
+                            "on_step_end",
+                            batch=training_input,
+                            metrics=status,
+                            trajectory_ids=_group_trajectory_ids(cur_generation_group_mini_batch),
+                            dropped_trajectory_ids=_group_trajectory_ids(cur_dropped_groups),
+                        )
 
                         # Capture callback-driven triggers, then reset.
                         force_save = self._training_control.should_save
