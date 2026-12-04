@@ -26,7 +26,15 @@
 #   SANDBOX_CPUS, SANDBOX_MEMORY_MB   sandbox size (default 2 CPUs and 4096 MB, as Tmax's Docker sandboxes for
 #                              memory). Tmax sets no CPU limit; the tasks' own is 1 CPU. 2 doubles that while keeping
 #                              the shared Daytona org's total in reach; raise it if the org has room
-#   AGENT_IMPORT_PATH          the Harbor agent (default Vanillux2Agent.agent:Vanillux2Agent, Tmax's, pinned)
+#   AGENT_IMPORT_PATH          the Harbor agent (default the recipe's TmaxTrainingAgent, tmax_agent.py: Tmax's Vanillux2
+#                              with Tmax's training-time command wrapper: each command in its own session with stdin
+#                              /dev/null, output to hidden files so a backgrounded server can't stall the exec, a
+#                              2 GiB ulimit -v, a 120 s deadline that kills the whole process group and ends the
+#                              run, and a `submitted` report). Vanillux2Agent.agent:Vanillux2Agent is the plain agent
+#   LIMIT_REWARDS=0|1          1: score limit hits as Tmax's training does, reward 0 and trained on: an agent timeout
+#                              (generator.train_timeouts) and a run that never submitted, which includes a command
+#                              timeout (generator.require_submission, needs TmaxTrainingAgent). Needs SkyRL PR #2853
+#                              (default 0 until it is merged)
 #   WEIGHT_DECAY               AdamW weight decay (default 0.0, Tmax's; SkyRL's default is 0.01)
 #   TOP_K                      sampling top-k (default -1, none, as Tmax; 64 with CENTER=1, since score centering
 #                              needs it > 1). Temperature and top-p are 1.0. skycap imposes these on every call,
@@ -122,7 +130,8 @@ AGENT_STEPS="${AGENT_STEPS:-64}"
 AGENT_TIMEOUT_SEC="${AGENT_TIMEOUT_SEC:-null}"
 VERIFIER_TIMEOUT_SEC="${VERIFIER_TIMEOUT_SEC:-600}"
 SANDBOX_CPUS="${SANDBOX_CPUS:-2}"
-AGENT_IMPORT_PATH="${AGENT_IMPORT_PATH:-Vanillux2Agent.agent:Vanillux2Agent}"
+AGENT_IMPORT_PATH="${AGENT_IMPORT_PATH:-examples.train_integrations.harbor_skycap.tmax.tmax_agent:TmaxTrainingAgent}"
+LIMIT_REWARDS="${LIMIT_REWARDS:-0}"
 ASYNC="${ASYNC:-0}"
 ASYNC_STALENESS="${ASYNC_STALENESS:-4}"
 ASYNC_WORKERS="${ASYNC_WORKERS:-16}"
@@ -263,6 +272,13 @@ case "$ASYNC" in
      ) ;;
   *) echo "ASYNC must be 0 or 1, got $ASYNC" >&2; exit 1 ;;
 esac
+case "$LIMIT_REWARDS" in
+  0) ;;
+  1) [[ "$AGENT_IMPORT_PATH" == *TmaxTrainingAgent ]] ||
+       { echo "LIMIT_REWARDS=1 needs TmaxTrainingAgent: require_submission reads its submitted report" >&2; exit 1; }
+     SWITCH_ARGS+=(generator.train_timeouts=true generator.require_submission=true) ;;
+  *) echo "LIMIT_REWARDS must be 0 or 1, got $LIMIT_REWARDS" >&2; exit 1 ;;
+esac
 case "$FP32_HEAD" in
   0) ;;
   1) SWITCH_ARGS+=(
@@ -316,7 +332,7 @@ case "$RAY_CLUSTER" in
   *) echo "RAY_CLUSTER must be local or existing, got $RAY_CLUSTER" >&2; exit 1 ;;
 esac
 echo "==> $RUN_NAME in $RUN_DIR: $MODEL ($([[ "$LORA_RANK" == 0 ]] && echo "full fine-tuning" || echo "LoRA r$LORA_RANK"), LR $LR), $NUM_PROMPTS tasks x $GROUP_SIZE samples, $STEPS steps, FP8=$FP8 CENTER=$CENTER FP32_HEAD=$FP32_HEAD GDN_PREFILL=$GDN_PREFILL"
-echo "==> $NUM_NODES node(s) x $NUM_GPUS GPUs, $NUM_ENGINES vLLM engines (TP $TP_SIZE), Megatron TP $MEGATRON_TP, Ray cluster: $RAY_CLUSTER, ASYNC=$ASYNC (train nodes: $([[ "$ASYNC" == 1 ]] && echo "$TRAIN_NODES" || echo all, colocated)), loss $POLICY_LOSS"
+echo "==> $NUM_NODES node(s) x $NUM_GPUS GPUs, $NUM_ENGINES vLLM engines (TP $TP_SIZE), Megatron TP $MEGATRON_TP, Ray cluster: $RAY_CLUSTER, ASYNC=$ASYNC (train nodes: $([[ "$ASYNC" == 1 ]] && echo "$TRAIN_NODES" || echo all, colocated)), loss $POLICY_LOSS, LIMIT_REWARDS=$LIMIT_REWARDS, agent ${AGENT_IMPORT_PATH##*:}"
 echo "==> sandboxes labelled owner=$SANDBOX_OWNER run=$RUN_NAME, at most $MAX_CONCURRENCY at once, deleted after ${SANDBOX_IDLE_MINUTES}m idle"
 
 uv run --isolated --extra megatron --extra harbor --extra skycap "${TMAX_WITH[@]}" \

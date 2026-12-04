@@ -40,9 +40,9 @@ from Docker Hub once; that needs a Daytona key allowed to create snapshots.
 The script clears the 1 CPU / 1 GB / 1200 s overrides of the shared Harbor defaults and sets Tmax's own training
 values where the task files differ: each task's 600 s for the agent, 600 s for the verifier (`VERIFIER_TIMEOUT_SEC`;
 the task files say 300) and 4 GB of memory (`SANDBOX_MEMORY_MB`; the task files say 2 GB). Tmax's Docker sandboxes
-have no CPU limit; here a sandbox keeps the task's 1 CPU unless `SANDBOX_CPUS` raises it, which is limited by what
-the shared Daytona org can hold. Tmax also caps each command's address space at 2 GiB (`ulimit -v`), which Vanillux2
-does not.
+have no CPU limit; here a sandbox gets 2 CPUs (`SANDBOX_CPUS`; the task files say 1), limited by what the shared
+Daytona org can hold. Tmax also caps each command's address space at 2 GiB (`ulimit -v`); the recipe's agent does
+the same (below).
 
 ## The harness
 
@@ -56,9 +56,21 @@ the conversation it sampled; that needs LiteLLM 1.110 or newer (the script insta
 `reasoning_content` from what they send. When a prompt fills the context, skycap answers `context_length_exceeded`, which LiteLLM raises as a
 `BadRequestError`: Vanillux2 retries it five times (about 30 s), then stops, and the trial trains with reward 0.
 
-The recipe trains synchronously only. Vanillux2 takes no `llm_kwargs`, so the generator's prefix-cache salt
-never reaches skycap. That is a no-op here, because each synchronous weight sync resets vLLM's prefix cache,
-but it would not be under fully-async training.
+The recipe runs it as `TmaxTrainingAgent` (`tmax_agent.py`, `AGENT_IMPORT_PATH`): Vanillux2 with the command wrapper
+of Tmax's training environment. Each command runs in its own session with stdin from /dev/null and its output in
+hidden files, so a command that starts a server in the background returns at once; through Harbor's plain exec on
+Daytona it would hold the exec open until the trial's time limit (Tmax's published 4B model hit 38 such timeouts in
+267 Terminal-Bench 2.0 trials, 4 with the wrapper). It also applies Tmax's 2 GiB `ulimit -v`, kills a command's
+whole process group at its 120 s deadline and ends the run there, as Tmax's training does, and reports whether the
+agent submitted.
+
+`LIMIT_REWARDS=1` scores limit hits as Tmax's training does: a trial that hits the agent time limit
+(`generator.train_timeouts`) or never submits, a command timeout included (`generator.require_submission`), trains
+with reward 0 instead of being masked or graded. It needs SkyRL PR #2853.
+
+`ASYNC=1` trains fully asynchronously, as Tmax does: samples up to 4 steps old, weights synced while rollouts run,
+and groups whose samples all scored the same replaced by new ones. The trainer and the vLLM engines then use separate
+GPUs (`TRAIN_NODES`), and the generator's prefix-cache salt reaches every engine call through skycap.
 
 ## Algorithm
 
@@ -87,9 +99,8 @@ reference implementation use `min(ratio, 10)`. `DPPO_RATIO_CAP=0` falls back to 
 (`CENTER=1`) needs that fallback. With `dppo_capped`, synchronous training also runs the old-logprobs forward pass
 that SkyRL skips for its built-in `dppo`; the loss doesn't read it.
 
-Still different from Tmax: Tmax trains fully asynchronously (up to 4 steps stale) with active sampling, which
-refills the batch after dropping zero-variance groups. Here training is synchronous and zero-variance groups are
-only dropped.
+Still different from Tmax without `ASYNC=1`: Tmax trains fully asynchronously (up to 4 steps stale) with active
+sampling, which refills the batch after dropping zero-variance groups; synchronous training only drops them.
 
 `FP8=1` sends FP8 rollout weights (`fp8_weight_sync_mode=blockwise`; LoRA stays merged so every sync carries
 full weights). `CENTER=1` turns on sample-support replay and score centering. The two are independent switches,
