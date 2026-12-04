@@ -124,8 +124,8 @@ scored the same and keeps sampling until a batch is full.
   generator.rate_limit.enabled=true generator.rate_limit.max_concurrency=128
 ```
 
-- **Requirements** are the trainer's: `train_batch_size == policy_mini_batch_size`, no
-  `dynamic_sampling`, a loss on rollout logprobs (`dppo`, `rollout_is`, ...; skycap
+- **Requirements** are the trainer's: `train_batch_size == policy_mini_batch_size`,
+  `generator.batched=false`, no `dynamic_sampling`, a loss on rollout logprobs (`dppo`, `rollout_is`, ...; skycap
   returns them), training and inference on separate GPUs, and
   `policy_mini_batch_size <= num_parallel_generation_workers <= policy_mini_batch_size * (max_staleness_steps + 1)`.
 - **Concurrency is counted twice.** `num_parallel_generation_workers` counts groups,
