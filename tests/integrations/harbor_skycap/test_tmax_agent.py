@@ -60,13 +60,22 @@ def environment(tmp_path, monkeypatch):
     return DaytonaLikeEnvironment(path_env)
 
 
-async def make_agent(tmp_path, environment, **kwargs):
-    agent = TmaxTrainingAgent(logs_dir=tmp_path / "logs", model_name="fake/model", command_timeout=2, **kwargs)
+async def make_agent(tmp_path, environment, command_timeout=2, **kwargs):
+    agent = TmaxTrainingAgent(
+        logs_dir=tmp_path / "logs", model_name="fake/model", command_timeout=command_timeout, **kwargs
+    )
     await agent.setup(environment)
     return agent
 
 
 def alive(pid: int) -> bool:
+    """False once the process is gone or a zombie: a container whose PID 1 doesn't reap orphans keeps them as Z."""
+    stat_file = Path(f"/proc/{pid}/stat")
+    if stat_file.parent.parent.is_dir():  # Linux: the state is the field after the parenthesised command name
+        try:
+            return stat_file.read_text().rsplit(")", 1)[1].split()[0] != "Z"
+        except FileNotFoundError:
+            return False
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -116,13 +125,14 @@ async def test_cwd_and_exports_persist_and_stdin_is_empty(tmp_path, environment)
 
 @pytest.mark.skipif(sys.platform != "linux", reason="ulimit -v is not enforced on macOS")
 async def test_a_command_cannot_allocate_past_the_memory_limit(tmp_path, environment):
-    agent = await make_agent(tmp_path, environment)
+    # A deadline well past the allocation, so a busy machine can't turn this into a command timeout.
+    agent = await make_agent(tmp_path, environment, command_timeout=20)
     allocate = "python3 -c 'bytearray(3 << 30); print(\"allocated\")'"
     limited = await agent._execute_bash(allocate, environment)
     assert limited.return_code != 0 and "MemoryError" in limited.stderr
-    unlimited = await (await make_agent(tmp_path, environment, command_memory_limit_kb=None))._execute_bash(
-        allocate, environment
-    )
+    unlimited = await (
+        await make_agent(tmp_path, environment, command_timeout=20, command_memory_limit_kb=None)
+    )._execute_bash(allocate, environment)
     assert (unlimited.return_code, unlimited.stdout) == (0, "allocated\n")
 
 
