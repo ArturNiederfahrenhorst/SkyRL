@@ -130,8 +130,8 @@ scored the same and keeps sampling until a batch is full.
   `generator.rate_limit.max_concurrency` caps the trials (sandboxes). A group whose
   trials wait on the limiter still holds its worker slot, so set the two together.
 - **Prefix cache.** skycap salts every engine call of a trajectory with the weight
-  version its group started under (`generator.use_cache_salt`, below), so no group
-  reuses prefix blocks computed under an older version. The KV of a trajectory's
+  version its trial started under (`generator.use_cache_salt`, below), so no trial
+  reuses prefix blocks computed under an older version than its start. The KV of a trajectory's
   earlier turns is kept across a weight sync unless
   `trainer.fully_async.clear_kv_cache_on_weight_sync=true`.
 - **`skycap.check_first_batch`** checks the first `train_batch_size` groups, not the
@@ -227,7 +227,7 @@ non-zero only when it pulled nothing.
 
 What's imposed on every call:
 - **Sampling:** `generator.sampling_params` (`temperature`, `top_p`, `top_k`, `min_p`), since the trainer computes logprobs with them.
-- **`cache_salt`:** derived from the policy's weight version when the trial's group starts (`generator.use_cache_salt`). The generator puts it in the trajectory's `meta`, and skycap sends it with every engine call of that trajectory. skycap ignores a `cache_salt` in a request body, so the generator refuses a trial config that sets one (`harbor_trial_config.agent.kwargs.llm_kwargs.extra_body.cache_salt`).
+- **`cache_salt`:** derived from the policy's weight version when the trial starts, after the rate limiter lets it in (`generator.use_cache_salt`). The generator puts it in the trajectory's `meta`, and skycap sends it with every engine call of that trajectory. skycap ignores a `cache_salt` in a request body, so the generator refuses a trial config that sets one (`harbor_trial_config.agent.kwargs.llm_kwargs.extra_body.cache_salt`).
 - **Session id:** the trajectory id, sent to the router as `X-Session-ID`.
 
 Masking is the sibling's, from the same function (`skyrl/integration/harbor/masking.py`):

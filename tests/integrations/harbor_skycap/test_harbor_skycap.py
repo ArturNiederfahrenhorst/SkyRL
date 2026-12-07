@@ -235,6 +235,20 @@ async def test_a_linear_trial_is_one_complete_multi_turn_row(skycap, router, tri
 
 
 @pytest.mark.asyncio
+async def test_each_trial_is_salted_with_the_weight_version_it_starts_under(skycap, router, trials) -> None:
+    """Under fully-async training a trial queued behind the rate limiter can start after a weight sync."""
+    versions = iter(range(7, 100))
+    engines = type("Engines", (), {"weight_version": property(lambda self: next(versions))})()
+    gen = HarborSkycapGenerator(generator_cfg(), harbor_cfg(), [skycap.url], engines)
+    try:
+        await gen.generate(batch("linear", repetitions=2), disable_tqdm=True)
+    finally:
+        await gen.close()
+    salt_by_trajectory = dict(zip(router.sessions, (request["cache_salt"] for request in router.requests)))
+    assert sorted(salt_by_trajectory.values()) == sorted(build_vllm_cache_salt(v, "policy") for v in (7, 8))
+
+
+@pytest.mark.asyncio
 async def test_the_generator_keeps_one_pool_across_batches(skycap, trials, generator) -> None:
     """Fully async training calls `generate` once per prompt; one pool serves every call, round-robin across all."""
     gen = generator()
@@ -694,6 +708,11 @@ def test_the_flag_picks_the_trainer_and_both_keep_skycaps_wiring(monkeypatch, fu
 
     engines = SimpleNamespace(get_endpoint_url=lambda: "http://router")
     generator = exp.get_generator(cfg, None, engines)
+    if fully_async:
+        # Colocated by default: the async trainer needs the engines on GPUs of their own.
+        with pytest.raises(ValueError, match="trainer.placement.colocate_all=false"):
+            exp.get_trainer(cfg, None, None, None, None, engines, generator, None)
+        cfg.trainer.placement.colocate_all = False
     trainer = exp.get_trainer(cfg, None, None, None, None, engines, generator, None)
 
     assert type(trainer) is (async_cls if fully_async else sync_cls)
