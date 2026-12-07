@@ -125,14 +125,12 @@ class SkycapConfig:
     by whoever learns a URL."""
     """How agents inside remote sandboxes reach the servers."""
     check_first_batch: bool = True
-    """Stop the run when not one trajectory of the first training batch (``trainer.train_batch_size`` x
-    ``generator.n_samples_per_prompt`` train trajectories, however many ``generate`` calls they arrive in; eval's
-    don't count) has anything to train: the agents never got a usable reply from skycap (no ``skycap.exposure``
-    for a remote sandbox, a tunnel that didn't come up, a task without network, an agent that failed before its
-    first call, every call rejected), or the path rule kept no rows. Under the fully-async trainer, which
-    generates one group per call, one task that fails for its own reasons doesn't stop the run. Only the first
-    batch is checked; a later batch that trains nothing is more likely an outage the run recovers from. ``false``
-    trains on anyway, e.g. for an agent that never calls the model (Harbor's ``oracle``, to debug a verifier)."""
+    """Stop the run early if the first training batch has nothing to train, which usually means the agents
+    can't reach skycap (a remote sandbox without ``skycap.exposure``, a tunnel that didn't come up) or the
+    path rule keeps no rows. The first batch is ``trainer.train_batch_size`` x ``generator.n_samples_per_prompt``
+    trajectories, wherever they come from, so with fully-async training one failing task doesn't stop the run.
+    Later batches aren't checked. Set ``false`` for an agent that never calls the model, such as Harbor's
+    ``oracle``."""
 
 
 @dataclass
