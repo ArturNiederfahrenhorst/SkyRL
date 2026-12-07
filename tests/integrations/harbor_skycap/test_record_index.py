@@ -390,14 +390,14 @@ def test_under_fully_async_a_step_indexes_the_groups_it_trained_or_dropped() -> 
     trainer, run = wandb_trainer()
     records = RecordLog()
     callback = index(records, fully_async=True)
-    entries(records, "cancelled")  # of a group the last epoch cancelled; its instance generates again
-    callback.on_epoch_start(trainer, step_end(step=4), None)
     entries(records, "kept", "dropped", "running")
     callback.on_step_start(trainer, step_end(step=4), None)  # discards nothing: "running" is still generating
     kept, dropped = TrajectoryID("kept", 0), TrajectoryID("dropped", 0)
     callback.on_step_end(trainer, step_end(4, [kept], [[1]], dropped_trajectory_ids=[dropped]), None)
     callback.on_step_start(trainer, step_end(step=5), None)
     callback.on_step_end(trainer, step_end(5, [TrajectoryID("running", 0)], [[1]], dropped_trajectory_ids=[]), None)
+    entries(records, "unconsumed")  # in the partial batch discarded when the epoch ran out; no step takes it
+    callback.on_epoch_end(trainer, step_end(step=6), None)
     assert callback.close()
 
     indexed = [{row["instance_id"]: row["trained"] for row in artifact.index()} for artifact, _ in run.logged]
