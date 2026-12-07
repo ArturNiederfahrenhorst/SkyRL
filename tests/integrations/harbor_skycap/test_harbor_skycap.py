@@ -633,6 +633,9 @@ def test_the_generator_refuses_configs_it_cannot_serve() -> None:
         HarborSkycapGenerator(generator_cfg(), {}, ["http://x"], train_paths="longest")
     with pytest.raises(ModuleNotFoundError):
         HarborSkycapGenerator(generator_cfg(), {}, ["http://x"], train_paths="nowhere_skycap_test:rule")
+    salted = {"agent": {"kwargs": {"llm_kwargs": {"extra_body": {"cache_salt": "mine"}}}}}
+    with pytest.raises(ValueError, match="extra_body.cache_salt has no effect"):
+        HarborSkycapGenerator(generator_cfg(), salted, ["http://x"])
 
 
 def test_the_servers_are_started_with_a_custom_rule_and_without_a_built_in_one(monkeypatch) -> None:
