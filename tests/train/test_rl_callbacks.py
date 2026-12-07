@@ -480,18 +480,20 @@ def test_callbacks_fire_during_fully_async_training(monkeypatch):
     step_groups = iter([(["uid-0", "uid-1"], []), (["uid-2", "uid-3"], ["uid-4"])])
 
     def _group(uid):
-        return SimpleNamespace(
-            uid=uid, generator_output={"trajectory_ids": [TrajectoryID(uid, 0), TrajectoryID(uid, 1)]}
-        )
+        # One trajectory of two step-wise rows (two turns).
+        return SimpleNamespace(uid=uid, generator_output={"trajectory_ids": [TrajectoryID(uid, 0)] * 2})
 
     async def _collect(*_args, **_kwargs):
         kept, dropped = next(step_groups)
         return [_group(uid) for uid in kept], [_group(uid) for uid in dropped], False
 
+    def _convert(groups, _dropped):
+        # As with merge_stepwise_output=true: each trajectory's turns become one training row.
+        trainer._batch_trajectory_ids = [TrajectoryID(group.uid, 0) for group in groups]
+        return _stub_training_input()
+
     monkeypatch.setattr(trainer, "_collect_generation_mini_batch", _collect)
-    monkeypatch.setattr(
-        trainer, "convert_generation_group_mini_batch_to_training_input", lambda *_args: _stub_training_input()
-    )
+    monkeypatch.setattr(trainer, "convert_generation_group_mini_batch_to_training_input", _convert)
     monkeypatch.setattr(trainer, "_run_training", AsyncMock(return_value={"policy_loss": 0.42}))
     monkeypatch.setattr(trainer, "eval", AsyncMock(return_value={"eval/score": 0.5}))
     monkeypatch.setattr(trainer, "save_checkpoints", lambda: _FAKE_CKPT_PATH)
@@ -537,7 +539,8 @@ def test_callbacks_fire_during_fully_async_training(monkeypatch):
     for snap in snaps_by_event["on_step_end"]:
         assert snap["has_batch"], "on_step_end should see the training batch"
         assert "policy_loss" in snap["metrics_keys"], snap["metrics_keys"]
-    # Each step names the trajectories of the groups it trained and of those it dropped, row by row.
+    # Each step names the trajectory of each row of its training batch (after the merge) and of each row of the
+    # groups it dropped.
     assert [
         (
             [(t.instance_id, t.repetition_id) for t in snap["trajectory_ids"]],
@@ -545,8 +548,8 @@ def test_callbacks_fire_during_fully_async_training(monkeypatch):
         )
         for snap in snaps_by_event["on_step_end"]
     ] == [
-        ([("uid-0", 0), ("uid-0", 1), ("uid-1", 0), ("uid-1", 1)], []),
-        ([("uid-2", 0), ("uid-2", 1), ("uid-3", 0), ("uid-3", 1)], [("uid-4", 0), ("uid-4", 1)]),
+        ([("uid-0", 0), ("uid-1", 0)], []),
+        ([("uid-2", 0), ("uid-3", 0)], [("uid-4", 0), ("uid-4", 0)]),
     ]
     assert [snap["global_step"] for snap in snaps_by_event["on_eval_end"]] == [0, 1, 2]
     assert set(snaps_by_event["on_log"][0]["logs_keys"]) == {"eval/score"}
