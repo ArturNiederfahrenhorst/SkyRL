@@ -240,6 +240,13 @@ class HarborSkycapExp(HarborExp):
         colocate_pg,
     ) -> RayPPOTrainer:
         fully_async = cfg.trainer.fully_async.enabled
+        if fully_async and cfg.trainer.placement.colocate_all:
+            # The colocated variant, PartialRolloutRayPPOTrainer, keeps agents waiting through each training step,
+            # past Harbor's agent timeouts; FullyAsyncRayPPOTrainer's own error points at an entrypoint without skycap.
+            raise ValueError(
+                "Fully-async harbor_skycap training runs the inference engines on GPUs of their own: set "
+                "trainer.placement.colocate_all=false with trainer.fully_async.enabled=true."
+            )
         trainer_cls = FullyAsyncRayPPOTrainer if fully_async else RayPPOTrainer
         trainer = trainer_cls(
             cfg=cfg,

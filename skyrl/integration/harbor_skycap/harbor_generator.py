@@ -181,13 +181,15 @@ class HarborSkycapGenerator(GeneratorInterface):
         """Close the pool's HTTP session. The generator can't generate afterwards."""
         await self.pool.close()
 
-    def _cache_salt(self) -> Optional[str]:
+    def _salted(self, meta: Dict[str, Any]) -> Dict[str, Any]:
+        """``meta`` with the current weight version's ``cache_salt``. skycap sends it with every engine call of the
+        trajectory, so agents that never forward a request body field (installed agents) get it too."""
         if not getattr(self.generator_cfg, "use_cache_salt", False):
-            return None
+            return meta
         weight_version = getattr(self.inference_engine_client, "weight_version", None)
         if weight_version is None:
-            return None
-        return build_vllm_cache_salt(weight_version, self._served_model_name)
+            return meta
+        return {**meta, "cache_salt": build_vllm_cache_salt(weight_version, self._served_model_name)}
 
     async def generate(self, input_batch: GeneratorInput, disable_tqdm: bool = False) -> GeneratorOutput:
         prompts = input_batch["prompts"]
@@ -199,7 +201,6 @@ class HarborSkycapGenerator(GeneratorInterface):
         metadata = input_batch.get("batch_metadata")
         step = getattr(metadata, "global_step", None)
         phase = getattr(metadata, "training_phase", "train")
-        cache_salt = self._cache_salt()
 
         outcomes: List[Optional[TrialOutcome]] = [None] * len(prompts)
         attempts = [TrialAttempts() for _ in prompts]
@@ -212,7 +213,7 @@ class HarborSkycapGenerator(GeneratorInterface):
         )
 
         async def worker(index: int, prompt: ConversationType, trajectory_id: TrajectoryID) -> None:
-            outcomes[index] = await self._trial(prompt, trajectory_id, cache_salt, step, phase, attempts[index])
+            outcomes[index] = await self._trial(prompt, trajectory_id, step, phase, attempts[index])
             progress.update(1)
 
         try:
@@ -257,7 +258,6 @@ class HarborSkycapGenerator(GeneratorInterface):
         self,
         prompt: ConversationType,
         trajectory_id: TrajectoryID,
-        cache_salt: Optional[str],
         step: Optional[int],
         phase: str,
         attempts: TrialAttempts,
@@ -273,7 +273,7 @@ class HarborSkycapGenerator(GeneratorInterface):
             prefix = f"Trajectory {trajectory_id} attempt {attempt + 1}/{MAX_NUM_RETRIES_PER_TRIAL}"
             attempts.start()
             try:
-                outcome = await self._attempt(prompt, trajectory_id, cache_salt, step, phase, attempt, attempts)
+                outcome = await self._attempt(prompt, trajectory_id, step, phase, attempt, attempts)
             except PathRuleError as error:
                 logger.error(f"{prefix}: path rule {self.train_paths!r} failed, not retrying: {error}")
                 attempts.fail(error)
@@ -298,7 +298,6 @@ class HarborSkycapGenerator(GeneratorInterface):
         self,
         prompt: ConversationType,
         trajectory_id: TrajectoryID,
-        cache_salt: Optional[str],
         step: Optional[int],
         phase: str,
         attempt: int,
@@ -312,15 +311,16 @@ class HarborSkycapGenerator(GeneratorInterface):
             "step": step,
             "attempt": attempt,
         }
-        if cache_salt is not None:
-            # skycap salts each of the trajectory's engine calls with it, so agents that never forward a request
-            # body field (installed agents) get it too.
-            meta["cache_salt"] = cache_salt
         trajectory = None
         try:
             # The trajectory opens only once the trial may run: one queued behind the rate limiter for longer
-            # than skycap.ttl would otherwise be abandoned as idle before its agent's first call.
-            async with self._rate_limiter, self.pool.trajectory(meta, paths=self.train_paths) as trajectory:
+            # than skycap.ttl would otherwise be abandoned as idle before its agent's first call. Its meta is
+            # salted then too (`async with a, b` evaluates b after entering a), with the weight version the
+            # trial starts under, however long it waited.
+            async with (
+                self._rate_limiter,
+                self.pool.trajectory(self._salted(meta), paths=self.train_paths) as trajectory,
+            ):
                 config = self._trial_config(prompt, self._agent_url(trajectory), trajectory.api_key)
                 results = await (await Trial.create(TrialConfig.model_validate(config))).run()
 
