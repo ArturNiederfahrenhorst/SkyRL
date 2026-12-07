@@ -195,10 +195,10 @@ async def test_a_continued_conversation_extends_the_previous_tokens() -> None:
 
 @pytest.mark.parametrize(
     "meta_salt, body_salt, sent",
-    [(None, None, None), ("v7", None, "v7"), (None, "own", "own"), ("v7", "own", "own")],
-    ids=["none", "the trajectory's", "the harness's", "the harness's wins"],
+    [(None, None, None), ("v7", None, "v7"), ("v7", "own", "v7"), (None, "own", None)],
+    ids=["none", "the trajectory's", "the harness's is ignored", "only the harness's is ignored"],
 )
-async def test_each_call_is_salted_with_its_trajectorys_salt_unless_the_harness_sends_one(
+async def test_each_call_is_salted_with_its_trajectorys_salt_only(
     meta_salt: str | None, body_salt: str | None, sent: str | None
 ) -> None:
     """An installed agent forwards no body fields, so the salt comes with the trajectory."""

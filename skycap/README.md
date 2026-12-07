@@ -313,7 +313,7 @@ with, including when its block raises before finishing.
 
 A `cache_salt` in a trajectory's `meta` is sent with every engine call of that
 trajectory (tokens mode), so the engine's prefix cache is keyed on it whether or
-not the harness forwards one; a `cache_salt` in a request body overrides it.
+not the harness forwards one. A `cache_salt` in a request body is ignored.
 
 ## The record
 
