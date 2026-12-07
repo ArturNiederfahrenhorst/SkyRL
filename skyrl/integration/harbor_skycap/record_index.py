@@ -290,11 +290,11 @@ class SkycapRecordIndex(TrainingCallback):
         self._counts = {"logged": 0, "failed": 0, "timed_out": 0, "dropped": 0, "retried": 0, "discarded": 0}
 
     # -- events -----------------------------------------------------------------
-    def on_epoch_start(self, trainer: Any, callback_input: CallbackInput, control: TrainingControl) -> None:
+    def on_epoch_end(self, trainer: Any, callback_input: CallbackInput, control: TrainingControl) -> None:
         if self.fully_async:
-            # No group generates between epochs: any record still here is of a group the last epoch cancelled
-            # unconsumed, whose instance generates again in this epoch.
-            self._discard("of a group the last epoch didn't consume")
+            # The epoch's generation has stopped: any record still here is of a group no step consumed (cancelled
+            # in flight, or left when the epoch ran out mid-batch). Counted here, so the last epoch's are too.
+            self._discard("of a group the epoch didn't consume")
 
     def on_step_start(self, trainer: Any, callback_input: CallbackInput, control: TrainingControl) -> None:
         if not self.fully_async:
