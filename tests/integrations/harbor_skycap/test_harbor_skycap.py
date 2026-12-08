@@ -580,6 +580,43 @@ async def test_a_first_batch_with_nothing_to_train_stops_the_run(
         assert len(out["trajectory_ids"]) == len(last)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_trains", [True, False], ids=["first group trains", "first group fails too"])
+async def test_the_first_batch_is_the_groups_that_start_first_not_those_that_finish_first(
+    monkeypatch, generator, first_trains
+):
+    """Under fully-async a group whose trials all fail returns first: it must not stand in for the first batch."""
+    from skyrl.integration.harbor_skycap import harbor_generator
+
+    gen = generator(first_batch_size=1)
+    release = asyncio.Event()
+
+    async def trial(prompt, trajectory_id, *_args):
+        if trajectory_id.instance_id == "first":
+            await release.wait()
+            return SimpleNamespace(samples=[object()] if first_trains else [])
+        return SimpleNamespace(samples=[])  # a broken task: fails at once
+
+    monkeypatch.setattr(gen, "_trial", trial)
+    monkeypatch.setattr(harbor_generator, "compose", lambda *args, **kwargs: {"rollout_metrics": {}})
+
+    def call(instance_id):
+        return gen.generate(
+            {"prompts": [[{"role": "user", "content": "q"}]], "trajectory_ids": [TrajectoryID(instance_id, 0)]},
+            disable_tqdm=True,
+        )
+
+    first = asyncio.create_task(call("first"))
+    await asyncio.sleep(0)
+    await call("later")  # finishes first, with nothing to train, and doesn't trip the check
+    release.set()
+    if first_trains:
+        await first
+    else:
+        with pytest.raises(RuntimeError, match=r"first batch \(1\)"):
+            await first
+
+
 def test_a_batch_with_nothing_to_train_still_carries_padded_support() -> None:
     outcome = TrialOutcome(trajectory_id=TrajectoryID("a", 0), stop_reason="error")
 
@@ -735,8 +772,29 @@ def test_the_flag_picks_the_trainer_and_both_keep_skycaps_wiring(monkeypatch, fu
     assert type(trainer) is (async_cls if fully_async else sync_cls)
     (callback,) = trainer.callbacks
     assert isinstance(callback, SkycapRecordIndex) and callback.fully_async is fully_async
-    # The first-batch check covers a training batch's trajectories, however many calls they arrive in.
-    assert generator.first_batch_size == 8 * 32
+    # Under async the first-batch check covers a training batch's trajectories, however many calls they arrive in;
+    # the synchronous trainer's first call is its first batch, trimmed or not.
+    assert generator.first_batch_size == (8 * 32 if fully_async else None)
+
+
+@pytest.mark.parametrize("option", ["skycap.include_images", "generator.inference_engine.enable_return_routed_experts"])
+def test_fully_async_refuses_options_a_masked_group_cannot_pad(monkeypatch, option) -> None:
+    from examples.train_integrations.harbor_skycap.entrypoints import main_harbor_skycap
+
+    monkeypatch.setattr(main_harbor_skycap, "FullyAsyncRayPPOTrainer", lambda **kwargs: pytest.fail("built"))
+    cfg = main_harbor_skycap.HarborSkycapConfig()
+    cfg.trainer.fully_async.enabled = True
+    cfg.trainer.placement.colocate_all = False
+    section, _, name = option.rpartition(".")
+    target = cfg
+    for part in section.split("."):
+        target = getattr(target, part)
+    setattr(target, name, True)
+    exp = object.__new__(main_harbor_skycap.HarborSkycapExp)
+    exp.cfg = cfg
+
+    with pytest.raises(ValueError, match=rf"doesn't support {re.escape(option)} yet"):
+        exp.get_trainer(cfg, None, None, None, None, None, SimpleNamespace(), None)
 
 
 def test_the_engine_rejects_support_that_does_not_cover_the_completion() -> None:

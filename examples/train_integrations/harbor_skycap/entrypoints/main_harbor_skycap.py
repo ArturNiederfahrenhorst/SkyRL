@@ -224,7 +224,13 @@ class HarborSkycapExp(HarborExp):
             records=self.records,
             include_images=cfg.skycap.include_images,
             check_first_batch=cfg.skycap.check_first_batch,
-            first_batch_size=cfg.trainer.train_batch_size * cfg.generator.n_samples_per_prompt,
+            # The fully-async trainer generates a batch one group per call. The synchronous one generates it in one
+            # call, which may be smaller when the batch is trimmed to split evenly across data-parallel ranks.
+            first_batch_size=(
+                cfg.trainer.train_batch_size * cfg.generator.n_samples_per_prompt
+                if cfg.trainer.fully_async.enabled
+                else None
+            ),
         )
         return self.generator
 
@@ -247,6 +253,25 @@ class HarborSkycapExp(HarborExp):
                 "Fully-async harbor_skycap training runs the inference engines on GPUs of their own: set "
                 "trainer.placement.colocate_all=false with trainer.fully_async.enabled=true."
             )
+        if fully_async:
+            # Each group is composed alone, and one whose trials all fail carries no routes or images to pad
+            # from: mixed with groups that do, the batch fails to concatenate or loses its images.
+            unsupported = [
+                name
+                for name, on in (
+                    ("skycap.include_images", cfg.skycap.include_images),
+                    (
+                        "generator.inference_engine.enable_return_routed_experts",
+                        cfg.generator.inference_engine.enable_return_routed_experts,
+                    ),
+                )
+                if on
+            ]
+            if unsupported:
+                raise ValueError(
+                    f"Fully-async harbor_skycap training doesn't support {' or '.join(unsupported)} yet: set it "
+                    "to false, or trainer.fully_async.enabled=false."
+                )
         trainer_cls = FullyAsyncRayPPOTrainer if fully_async else RayPPOTrainer
         trainer = trainer_cls(
             cfg=cfg,
