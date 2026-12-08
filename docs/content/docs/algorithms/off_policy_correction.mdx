@@ -281,7 +281,7 @@ Here $\pi^S_\theta$ and $\tilde q$ are the trainer and the sampler renormalized 
 | `reinforce` | $1$: plain score centering |
 | `rollout_is` | $r \cdot \mathbb{1}[1-\epsilon_l < r < 1+\epsilon_h]$ (masked IS) |
 | `cispo` with `cispo_anchor: rollout` | $\text{clamp}(r, 1-\epsilon_l, 1+\epsilon_h)$; truncated IS with `cispo_eps_clip_low: 1.0` |
-| `dppo` | $r$ inside DPPO's trust region, which depends on the advantage's sign |
+| `dppo` | $r$ inside DPPO's trust region, which depends on the advantage's sign; $\min(r, c)$ with `dppo.ratio_cap: c` |
 
 A loss weighted by $\pi_\theta / \pi_{\text{old}}$ (`regular`, `dual_clip`, `gspo`, `sapo`, `cispo` with `cispo_anchor: old`) does not qualify: $\pi_{\text{old}}$ comes from the trainer itself, so that ratio never sees the training-inference mismatch.
 

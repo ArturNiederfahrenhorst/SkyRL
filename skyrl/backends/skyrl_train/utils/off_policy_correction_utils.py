@@ -100,7 +100,8 @@ class DPPOType(StrEnum):
 @dataclass(frozen=True)
 class DPPOTrustRegion(MemberWeight):
     """DPPO's divergence mask (https://arxiv.org/abs/2602.04879) times the ratio: ``f(r) = r · keep``,
-    and 0 where ``|log r|`` exceeds ``SAMPLER_LOG_RATIO_CLIP``.
+    and 0 where ``|log r|`` exceeds ``SAMPLER_LOG_RATIO_CLIP``. With ``ratio_cap`` set,
+    ``f(r) = min(r, ratio_cap) · keep``.
 
     A positive advantage drops tokens the trainer already pushed ``delta_high`` above the sampler,
     a negative one tokens pushed ``delta_low`` below it, by total variation or Bernoulli KL.
@@ -111,6 +112,18 @@ class DPPOTrustRegion(MemberWeight):
     dppo_type: DPPOType
     delta_low: float
     delta_high: float
+    ratio_cap: Optional[float] = None
+
+    @classmethod
+    def from_config(cls, dppo) -> "DPPOTrustRegion":
+        """From ``trainer.algorithm.dppo`` (a ``DPPOConfig``)."""
+        return cls(
+            DPPOType(dppo.dppo_type), delta_low=dppo.delta_low, delta_high=dppo.delta_high, ratio_cap=dppo.ratio_cap
+        )
+
+    def capped_ratio(self, ratio: torch.Tensor) -> torch.Tensor:
+        """``min(r, ratio_cap)``; only meaningful when ``ratio_cap`` is set."""
+        return torch.clamp(ratio, max=self.ratio_cap)
 
     def keep(
         self, trainer_logprobs: torch.Tensor, sampler_logprobs: torch.Tensor, *, negative_advantage: bool
@@ -137,9 +150,12 @@ class DPPOTrustRegion(MemberWeight):
     ) -> torch.Tensor:
         keep = self.keep(trainer_logprobs, sampler_logprobs, negative_advantage=negative_advantage)
         log_ratio = trainer_logprobs - sampler_logprobs
+        ratio = sampler_ratio(log_ratio, trainer_logprobs.dtype)
+        if self.ratio_cap is not None:
+            # The capped loss puts the detached weight on ∇log π, so a token past the clip keeps its gradient.
+            return torch.where(keep, self.capped_ratio(ratio), torch.zeros_like(ratio))
         # DPPO differentiates the clamped ratio itself, so a token past the clip gets no gradient.
         keep = keep & (log_ratio.float().abs() <= SAMPLER_LOG_RATIO_CLIP)
-        ratio = sampler_ratio(log_ratio, trainer_logprobs.dtype)
         return torch.where(keep, ratio, torch.zeros_like(ratio))
 
 
