@@ -1204,18 +1204,16 @@ class DPPOConfig(BaseConfig):
     delta_high: float = 0.2
     """Divergence threshold for positive advantages (0.2 for TV, 0.05 for KL recommended)."""
     ratio_cap: Optional[float] = None
-    """Cap ``c`` on the importance weight ``r = π/μ`` of tokens inside the trust region. With a cap, the loss
-    becomes ``-A · min(r, c).detach() · log π`` (gradient ``A · min(r, c) · ∇log π``), as in Stable-RL,
-    verl and Tmax. ``None`` keeps the paper's uncapped surrogate ``-A · r``; Section 5.4 of the paper finds
-    that truncating the ratio biases the update against low-probability tokens. Reference values: Tmax uses
-    10, verl defaults to 20, Stable-RL's effective default is 3. Must be at least 1."""
+    """Cap on the importance weight ``π/μ`` of tokens inside the trust region; ``None`` leaves it uncapped.
+    With a cap ``c`` the loss is ``-A · min(r, c).detach() · log π``. Must be at least 1. See
+    https://docs.skyrl.ai/docs/algorithms/off_policy_correction#dppo-ratio-cap."""
 
     def __post_init__(self):
         if self.dppo_type not in ["binary_tv", "binary_kl"]:
             raise ValueError("Invalid DPPO type")
         if self.ratio_cap is not None and self.ratio_cap < 1.0:
             raise ValueError(
-                f"trainer.algorithm.dppo.ratio_cap must be at least 1 or null, got {self.ratio_cap}: "
+                f"ratio_cap must be at least 1 or null, got {self.ratio_cap}: "
                 "a cap below 1 down-weights tokens on which the trainer and the sampler agree."
             )
 

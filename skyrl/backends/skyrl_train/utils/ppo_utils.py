@@ -970,6 +970,10 @@ def dppo_policy_loss(
     Section G.2 the authors find Top-K masking provides no significant benefit
     over the simpler binary approximation, so we only implement binary here.
 
+    The loss is the paper's surrogate ``-A · r · mask`` with ``r = π/μ``. With ``dppo.ratio_cap`` set to ``c``
+    it is the reference implementation's truncated form ``-A · min(r, c).detach() · mask · log π``: the same
+    gradient below the cap, ``A · c · ∇log π`` above it.
+
     See: https://arxiv.org/abs/2602.04879
     Reference impl: https://github.com/sail-sg/Stable-RL/blob/main/verl/trainer/ppo/core_algos.py#L1241
 
@@ -994,7 +998,7 @@ def dppo_policy_loss(
         loss = -(ratio * advantages * mask)
     else:
         # Truncated weight on the score, as in the reference implementation
-        loss = -(trust_region.capped_ratio(ratio.detach()) * advantages * mask * log_probs)
+        loss = -(trust_region.calibrate(ratio.detach()) * advantages * mask * log_probs)
     if score_centering_term is not None:
         loss = loss + advantages * score_centering_term
 
