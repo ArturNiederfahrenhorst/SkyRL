@@ -121,7 +121,8 @@ class HarborSkycapGenerator(GeneratorInterface):
             check_first_batch: raise when not one of the first ``first_batch_size`` train trajectories has anything
                 to train (``skycap.check_first_batch``).
             first_batch_size: how many train trajectories the check covers, however many ``generate`` calls they
-                arrive in (the fully-async trainer generates one group per call). None: the first train call's.
+                arrive in (the fully-async trainer generates one group per call): the first to start, not the first
+                to finish, since a group whose trials all fail finishes first. None: the first train call's.
         """
         # Imported here too, so a bad import path fails at startup rather than at the first finish.
         load_rule(train_paths)
@@ -169,7 +170,8 @@ class HarborSkycapGenerator(GeneratorInterface):
         self.include_images = include_images
         self._check_first_batch = check_first_batch
         self._first_batch_size = first_batch_size
-        #: Train trajectories the first-batch check has seen, and whether any of them can train.
+        #: Train trajectories of the first batch started and returned, and whether any of them can train.
+        self._first_batch_started = 0
         self._first_batch_seen = 0
         self._first_batch_trains = False
         self._rate_limiter = create_rate_limiter(getattr(generator_cfg, "rate_limit", None))
@@ -199,6 +201,7 @@ class HarborSkycapGenerator(GeneratorInterface):
         step = getattr(metadata, "global_step", None)
         phase = getattr(metadata, "training_phase", "train")
 
+        in_first_batch = phase == "train" and self._join_first_batch(len(prompts))
         outcomes: List[Optional[TrialOutcome]] = [None] * len(prompts)
         attempts = [TrialAttempts() for _ in prompts]
         progress = tqdm(
@@ -220,7 +223,7 @@ class HarborSkycapGenerator(GeneratorInterface):
         finally:
             progress.close()
 
-        if phase == "train":
+        if in_first_batch:
             self._check_first(outcomes)
 
         output = compose(
@@ -235,14 +238,23 @@ class HarborSkycapGenerator(GeneratorInterface):
         output["rollout_metrics"].update(trial_metrics(attempts))
         return output
 
+    def _join_first_batch(self, count: int) -> bool:
+        """Whether a train call starting now is part of the first batch, which then counts its ``count`` trajectories."""
+        if not self._check_first_batch:
+            return False
+        if self._first_batch_size is None:
+            self._first_batch_size = count
+        if self._first_batch_started >= self._first_batch_size:
+            return False
+        self._first_batch_started += count
+        return True
+
     def _check_first(self, outcomes: List[Optional[TrialOutcome]]) -> None:
-        """Raise once the first batch's train trajectories are in, if not one of them has anything to train."""
-        size = self._first_batch_size or len(outcomes)
-        if not self._check_first_batch or self._first_batch_seen >= size:
-            return
+        """Raise once all of the first batch's calls are in, if not one of their trajectories has anything to train."""
         self._first_batch_seen += len(outcomes)
         self._first_batch_trains |= any(outcome is not None and outcome.samples for outcome in outcomes)
-        if self._first_batch_seen >= size and not self._first_batch_trains:
+        complete = self._first_batch_seen == self._first_batch_started >= self._first_batch_size
+        if complete and not self._first_batch_trains:
             # Where Harbor writes the trials when the template names no directory.
             trials_dir = self._template.get("trials_dir") or TrialConfig.model_fields["trials_dir"].default
             raise RuntimeError(
