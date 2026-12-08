@@ -3,6 +3,7 @@ the fake renderer and the mock engine."""
 
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Any
 
@@ -360,9 +361,16 @@ async def test_a_failure_after_the_stream_started_is_a_failed_response(fast_keep
     assert b"engine returned HTTP 500" in body
 
 
-async def test_a_streamed_call_skycap_refuses_keeps_its_status(fast_keepalive) -> None:
+@pytest.mark.parametrize("busy", [False, True], ids=["trajectory idle", "another turn holds the trajectory"])
+async def test_a_streamed_call_skycap_refuses_keeps_its_status(fast_keepalive, busy: bool) -> None:
     async with token_stack() as stack:
-        status, body, content_type = await post(stack, await stack.create(), {**STREAMED, "truncation": "auto"})
+        created = await stack.create()
+        if busy:
+            # Held past the early answer's wait, as a long turn would.
+            lock = stack.server.backend._locks.setdefault(created["id"], asyncio.Lock())
+            await lock.acquire()
+            asyncio.get_running_loop().call_later(0.3, lock.release)
+        status, body, content_type = await post(stack, created, {**STREAMED, "truncation": "auto"})
 
     assert status == 400 and content_type == "application/json" and b"truncation" in body
 

@@ -254,6 +254,10 @@ class TokensBackend:
         self, trajectory: Trajectory, request: web.Request, chat: CallRequest, raw: bytes
     ) -> web.StreamResponse:
         dialect = chat.dialect.get_dialect()
+        # Before the lock: a refusal mustn't wait behind another turn of the trajectory.
+        refused = dialect.unsupported_in_token_mode(chat)
+        if refused is not None:
+            return dialect.error(chat, refused, 400)
         lock = self._locks.setdefault(trajectory.id, asyncio.Lock())
         async with lock:
             if not trajectory.is_open:
@@ -265,9 +269,6 @@ class TokensBackend:
     ) -> web.StreamResponse:
         started = time.time()
         raw_content = self.use_raw_content and dialect.raw_content
-        refused = dialect.unsupported_in_token_mode(chat)
-        if refused is not None:
-            return dialect.error(chat, refused, 400)
         # The turns as the template renders them: matched, rendered and committed in this form.
         messages = fold_developer(chat.messages, self.chat_template)
         model = self.model or chat.model
