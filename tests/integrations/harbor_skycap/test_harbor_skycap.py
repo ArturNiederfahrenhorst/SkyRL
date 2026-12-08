@@ -635,6 +635,28 @@ def assert_routes_are_the_rows_own(out) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failed_first", [False, True], ids=["failed group last", "failed group first"])
+async def test_with_r3_a_failed_group_concatenates_with_routed_ones(generator, router, trials, failed_first) -> None:
+    """The fully-async trainer generates a group per call and concatenates them: a group whose trials all failed
+    has no routes of its own, and gets one dummy route per row, shaped as the others'."""
+    # The mock engine returns sampler support too, so say so: a failed group then carries padded support.
+    engine = SimpleNamespace(**vars(R3), enable_return_sample_support_set=True)
+    gen = generator(inference_engine=engine, check_first_batch=False)
+    routed = await gen.generate(batch("linear"), disable_tqdm=True)
+    failed = await gen.generate(batch("crash"), disable_tqdm=True)
+    assert failed["rollout_expert_indices"] is None and not any(any(mask) for mask in failed["loss_masks"])
+    groups = [failed, routed] if failed_first else [routed, failed]
+
+    out = concatenate_generator_outputs(groups, step_wise=True, routes_expected=True)
+
+    rows = [len(group["response_ids"]) for group in groups]
+    routes = out["rollout_expert_indices"]
+    dummies = routes[: rows[0]] if failed_first else routes[rows[0] :]
+    assert all((dummy == np.arange(EXPERTS_PER_TOKEN)).all() for dummy in dummies)
+    assert all(dummy.shape == (1, LAYERS, EXPERTS_PER_TOKEN) for dummy in dummies)
+
+
+@pytest.mark.asyncio
 async def test_with_r3_each_row_carries_routes_for_its_whole_prompt_and_response(generator, router, trials) -> None:
     out = await generator(inference_engine=R3).generate(batch("linear", "summarize"), disable_tqdm=True)
 
@@ -760,23 +782,18 @@ def test_the_flag_picks_the_trainer_and_both_keep_skycaps_wiring(monkeypatch, fu
     assert generator.first_batch_size == (8 * 32 if fully_async else None)
 
 
-@pytest.mark.parametrize("option", ["skycap.include_images", "generator.inference_engine.enable_return_routed_experts"])
-def test_fully_async_refuses_options_a_masked_group_cannot_pad(monkeypatch, option) -> None:
+def test_fully_async_refuses_images_a_failed_group_cannot_carry(monkeypatch) -> None:
     from examples.train_integrations.harbor_skycap.entrypoints import main_harbor_skycap
 
     monkeypatch.setattr(main_harbor_skycap, "FullyAsyncRayPPOTrainer", lambda **kwargs: pytest.fail("built"))
     cfg = main_harbor_skycap.HarborSkycapConfig()
     cfg.trainer.fully_async.enabled = True
     cfg.trainer.placement.colocate_all = False
-    section, _, name = option.rpartition(".")
-    target = cfg
-    for part in section.split("."):
-        target = getattr(target, part)
-    setattr(target, name, True)
+    cfg.skycap.include_images = True
     exp = object.__new__(main_harbor_skycap.HarborSkycapExp)
     exp.cfg = cfg
 
-    with pytest.raises(ValueError, match=rf"doesn't support {re.escape(option)} yet"):
+    with pytest.raises(ValueError, match=r"doesn't support skycap\.include_images yet"):
         exp.get_trainer(cfg, None, None, None, None, None, SimpleNamespace(), None)
 
 
