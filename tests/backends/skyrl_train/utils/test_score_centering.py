@@ -119,7 +119,7 @@ def _dppo_score_grad(config: AlgorithmConfig, seed: int):
 
 @pytest.mark.parametrize("seed", [0, 1, 2])
 def test_capped_dppo_weights_the_score_by_its_centering_weight(seed):
-    """With ``ratio_cap`` the kept tokens' gradient is ``A · min(r, c) · ∇log π`` (Stable-RL, Tmax), and that
+    """With ``ratio_cap`` the kept tokens' gradient is ``A · min(r, c) · ∇log π``, and that
     weight is the one score centering applies over the support."""
     log_probs, rollout_logprobs, advantages, loss_mask, metrics = _dppo_score_grad(DPPO_CAPPED, seed)
 
