@@ -97,18 +97,20 @@ class SubmissionNotReportedError(ValueError):
 def _submitted(results: Any, agent: Optional[str]) -> bool:
     """Whether the trial's agent submitted, as it reported in its Harbor context's ``metadata["submitted"]``.
 
-    A multi-step trial keeps each step's context on its step result; the last step's report counts. An agent that
-    failed (Harbor still grades a non-zero exit) and reported nothing didn't submit. One that ran cleanly and
-    reported nothing doesn't report at all, which is a configuration error.
+    A multi-step trial keeps each step's context and error on its step result; the last step's report counts. An
+    agent that failed (Harbor still grades a non-zero exit, and any failed step of a multi-step trial) and reported
+    nothing didn't submit. One that ran cleanly and reported nothing doesn't report at all, which is a configuration
+    error.
     """
+    steps = getattr(results, "step_results", None) or ()
     agent_result = getattr(results, "agent_result", None)
     if agent_result is None:
-        steps = [step.agent_result for step in getattr(results, "step_results", None) or () if step.agent_result]
-        agent_result = steps[-1] if steps else None
+        reports = [step.agent_result for step in steps if step.agent_result]
+        agent_result = reports[-1] if reports else None
     submitted = (getattr(agent_result, "metadata", None) or {}).get("submitted")
     if isinstance(submitted, bool):
         return submitted
-    if results.exception_info is not None:
+    if results.exception_info is not None or any(step.exception_info is not None for step in steps):
         return False
     raise SubmissionNotReportedError(
         f"generator.require_submission is on, but agent {agent!r} reported no submission (got {submitted!r}): its "
