@@ -237,15 +237,22 @@ class FakeTrial:
                 result = verified(1.0)
                 result.agent_result = SimpleNamespace(metadata={"submitted": script == "submitted"})
                 return result
-            if script in ("multistep_submitted", "multistep_unsubmitted"):
-                # A multi-step trial: Harbor keeps each step's context on its step result, none at the top.
+            if script in ("multistep_submitted", "multistep_unsubmitted", "multistep_timed_out"):
+                # A multi-step trial: Harbor keeps each step's context and error on its step result, none at the
+                # top, and still verifies a step whose agent failed.
                 result = verified(1.0)
                 result.agent_result = None
+                last = SimpleNamespace(
+                    agent_result=SimpleNamespace(metadata={"submitted": script == "multistep_submitted"}),
+                    exception_info=None,
+                )
+                if script == "multistep_timed_out":
+                    # Timed out before reporting.
+                    last.agent_result = SimpleNamespace(metadata=None)
+                    last.exception_info = SimpleNamespace(exception_type="AgentTimeoutError")
                 result.step_results = [
-                    SimpleNamespace(agent_result=SimpleNamespace(metadata={"submitted": False})),
-                    SimpleNamespace(
-                        agent_result=SimpleNamespace(metadata={"submitted": script == "multistep_submitted"})
-                    ),
+                    SimpleNamespace(agent_result=SimpleNamespace(metadata={"submitted": False}), exception_info=None),
+                    last,
                 ]
                 return result
             if script == "crashed":

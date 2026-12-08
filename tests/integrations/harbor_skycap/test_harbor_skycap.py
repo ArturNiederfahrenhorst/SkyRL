@@ -525,8 +525,10 @@ async def test_a_verifier_timeout_masks_its_instance_unless_timeouts_train(
         # The last step's report counts.
         ("multistep_submitted", True, 1.0, 0),
         ("multistep_unsubmitted", True, 0.0, 1),
-        # An agent that failed before reporting didn't submit; Harbor graded it anyway.
+        # An agent that failed before reporting didn't submit; Harbor graded it anyway. A multi-step trial records
+        # the failure on its step.
         ("crashed", True, 0.0, 1),
+        ("multistep_timed_out", True, 0.0, 1),
     ],
 )
 @pytest.mark.asyncio
