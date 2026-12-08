@@ -128,8 +128,7 @@ scored the same and keeps sampling until a batch is full.
   `generator.batched=false`, no `dynamic_sampling`, a loss on rollout logprobs (`dppo`, `rollout_is`, ...; skycap
   returns them), training and inference on separate GPUs, and
   `policy_mini_batch_size <= num_parallel_generation_workers <= policy_mini_batch_size * (max_staleness_steps + 1)`.
-  harbor_skycap itself doesn't support `skycap.include_images` or
-  `generator.inference_engine.enable_return_routed_experts` (R3) under async yet, and refuses them.
+  harbor_skycap itself doesn't support `skycap.include_images` under async yet, and refuses it.
 - **Concurrency is counted twice.** `num_parallel_generation_workers` counts groups,
   so 8 workers at 32 samples per prompt start up to 256 trials.
   `generator.rate_limit.max_concurrency` caps the trials (sandboxes). A group whose

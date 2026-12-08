@@ -253,25 +253,13 @@ class HarborSkycapExp(HarborExp):
                 "Fully-async harbor_skycap training runs the inference engines on GPUs of their own: set "
                 "trainer.placement.colocate_all=false with trainer.fully_async.enabled=true."
             )
-        if fully_async:
-            # Each group is composed alone, and one whose trials all fail carries no routes or images to pad
-            # from: mixed with groups that do, the batch fails to concatenate or loses its images.
-            unsupported = [
-                name
-                for name, on in (
-                    ("skycap.include_images", cfg.skycap.include_images),
-                    (
-                        "generator.inference_engine.enable_return_routed_experts",
-                        cfg.generator.inference_engine.enable_return_routed_experts,
-                    ),
-                )
-                if on
-            ]
-            if unsupported:
-                raise ValueError(
-                    f"Fully-async harbor_skycap training doesn't support {' or '.join(unsupported)} yet: set it "
-                    "to false, or trainer.fully_async.enabled=false."
-                )
+        if fully_async and cfg.skycap.include_images:
+            # Each group is composed alone, and one whose trials all fail carries no images: mixed with groups that
+            # do, the batch fails to concatenate or loses its images. (Routes are padded at concatenation.)
+            raise ValueError(
+                "Fully-async harbor_skycap training doesn't support skycap.include_images yet: set it to false, or "
+                "trainer.fully_async.enabled=false."
+            )
         trainer_cls = FullyAsyncRayPPOTrainer if fully_async else RayPPOTrainer
         trainer = trainer_cls(
             cfg=cfg,
