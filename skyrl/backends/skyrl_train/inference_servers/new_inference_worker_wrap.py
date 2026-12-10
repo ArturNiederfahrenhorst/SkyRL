@@ -138,6 +138,14 @@ from skyrl.backends.skyrl_train.patches.vllm.patch_glm5next_lora_packing import 
 
 apply_glm5next_lora_packing_patch()
 
+# fully_sharded_loras=true: the pinned vLLM has no LoRA layer for merged column-parallel layers with
+# 3+ slices (GLM-5.3-Flash's KDA in_proj_qkvbfg_a). Registered before the LoRA manager wraps the model.
+from skyrl.backends.skyrl_train.patches.vllm.patch_variable_slice_sharded_lora import (  # noqa: E402
+    apply_variable_slice_sharded_lora_patch,
+)
+
+apply_variable_slice_sharded_lora_patch()
+
 # MoE expert LoRA slots sized at the expert adapter rank (additional_config.max_expert_lora_rank).
 # Installed here for the same reason as the patches above: the slots are allocated at model init.
 from skyrl.backends.skyrl_train.patches.vllm.patch_moe_expert_lora_rank import (  # noqa: E402
