@@ -22,6 +22,9 @@ open until the agent timeout, and a command timeout only ends that one action.
   most 32 LLM calls are in flight across all trials, and each weight sync stalls until the vllm-router's 1800 s
   timeout when it pauses the engines with all 32 threads inside a call. A cancelled trial also closes its request,
   so vLLM stops generating it.
+- A reply that calls more than one tool keeps all its calls in the history; only the first runs, as in both
+  Vanillux2 and Tmax's training. Vanillux2 also deletes the other calls from the history, which changes the
+  reply's tokens on the next request and splits the trial into two training samples (`_restore_generated_tool_calls`).
 
 Kwargs (Harbor's `agent.kwargs`): Vanillux2's, plus `end_on_command_timeout: bool = True` and
 `command_memory_limit_kb: int | None = 2097152` (None or 0 disables the limit).
@@ -135,9 +138,13 @@ class TmaxTrainingAgent(Vanillux2Agent):
         self.end_on_command_timeout = end_on_command_timeout
         self.command_memory_limit_kb = command_memory_limit_kb
         self._submitted = False
+        # Tool calls of replies that called more than one tool, by the first call's id (see
+        # `_restore_generated_tool_calls`).
+        self._generated_tool_calls: dict[str, list[dict[str, Any]]] = {}
 
     async def run(self, instruction: str, environment: BaseEnvironment, context: AgentContext) -> None:
         self._submitted = False
+        self._generated_tool_calls = {}
         try:
             await super().run(instruction, environment, context)
         except _CommandTimedOut:
@@ -148,7 +155,9 @@ class TmaxTrainingAgent(Vanillux2Agent):
     async def _query_with_retry(self, model: str, messages: list[dict[str, Any]]) -> Any:
         """Vanillux2's `_query_with_retry`, with `litellm.acompletion` in place of
         `asyncio.to_thread(litellm.completion)` (see the module docstring). Request, retries and timeouts are
-        Vanillux2's, with its constants read from its module."""
+        Vanillux2's, with its constants read from its module. The history keeps every tool call a reply made
+        (`_restore_generated_tool_calls`)."""
+        self._restore_generated_tool_calls(messages)
         api_base = self.api_base or os.environ.get("OPENAI_BASE_URL") or os.environ.get("OPENAI_API_BASE")
         tool_schemas = deepcopy(vanillux2.TOOL_SCHEMAS)
         if self.persistent_bash:
@@ -175,10 +184,12 @@ class TmaxTrainingAgent(Vanillux2Agent):
                     completion_kwargs["top_p"] = self.top_p
                 if self.top_k is not None:
                     completion_kwargs.setdefault("extra_body", {})["top_k"] = self.top_k
-                return await asyncio.wait_for(
+                response = await asyncio.wait_for(
                     litellm.acompletion(**completion_kwargs),
                     timeout=llm_timeout + vanillux2.LLM_OUTER_TIMEOUT_BUFFER_SECONDS,
                 )
+                self._remember_generated_tool_calls(response)
+                return response
             except vanillux2.ABORT_EXCEPTIONS:
                 raise
             except Exception as exc:
@@ -195,6 +206,34 @@ class TmaxTrainingAgent(Vanillux2Agent):
                     delay,
                 )
                 await asyncio.sleep(delay)
+
+    def _remember_generated_tool_calls(self, response: Any) -> None:
+        """Keep the tool calls of a reply that called more than one tool, before Vanillux2 drops all but the first."""
+        try:
+            calls = response.choices[0].message.model_dump().get("tool_calls") or []
+        except (AttributeError, IndexError, TypeError):
+            return
+        if len(calls) > 1 and calls[0].get("id"):
+            self._generated_tool_calls[calls[0]["id"]] = calls
+
+    def _restore_generated_tool_calls(self, messages: list[dict[str, Any]]) -> None:
+        """Put back the tool calls Vanillux2 dropped from replies in `messages`, in place.
+
+        Vanillux2 runs only a reply's first tool call and also deletes the others from the history
+        (`msg["tool_calls"][:1]`). Tmax's training keeps the generated tokens as they are and runs only the first
+        call (`open_instruct/vllm_utils.py`, `tool_calls[:1]` for swerl_vanillux_sandbox), so the model sees its
+        own reply. Deleting the calls also changes the reply's tokens when the history is rendered again, so
+        skycap cannot extend the earlier sample and starts a second one: GLM-5.3-Flash often calls two tools in its
+        first reply, and 86% of its trials became two training samples. Restoring the calls keeps the reply as
+        generated, followed by the one tool result Vanillux2 produced."""
+        if not self._generated_tool_calls:
+            return
+        for message in messages:
+            if message.get("role") != "assistant":
+                continue
+            calls = message.get("tool_calls") or []
+            if len(calls) == 1 and calls[0].get("id") in self._generated_tool_calls:
+                message["tool_calls"] = self._generated_tool_calls[calls[0]["id"]]
 
     async def _execute_bash(self, command: str, environment: BaseEnvironment) -> _CommandResult:
         state_dir = vanillux2._STATE_DIR

@@ -211,7 +211,7 @@ async def chat_server():
     Records the request bodies and the peak number of requests in flight."""
     from aiohttp import web
 
-    state = SimpleNamespace(bodies=[], inflight=0, peak=0, fail_first=0)
+    state = SimpleNamespace(bodies=[], inflight=0, peak=0, fail_first=0, replies=[])
 
     async def chat(request):
         state.bodies.append(await request.json())
@@ -224,7 +224,7 @@ async def chat_server():
             await asyncio.sleep(0.5)
         finally:
             state.inflight -= 1
-        return web.json_response(_CHAT_RESPONSE)
+        return web.json_response(state.replies.pop(0) if state.replies else _CHAT_RESPONSE)
 
     app = web.Application()
     app.router.add_post("/v1/chat/completions", chat)
@@ -270,3 +270,38 @@ async def test_llm_call_sends_vanillux2s_request_and_retries(tmp_path, environme
         20,
     )
     assert [t["function"]["name"] for t in body["tools"]] == [t["function"]["name"] for t in vanillux2.TOOL_SCHEMAS]
+
+
+def _reply(*commands):
+    """A chat completion whose reply calls the bash tool once per command."""
+    calls = [
+        {"id": f"call_{i}", "type": "function", "function": {"name": "bash", "arguments": json.dumps({"command": c})}}
+        for i, c in enumerate(commands)
+    ]
+    reply = json.loads(json.dumps(_CHAT_RESPONSE))
+    reply["choices"][0]["message"]["tool_calls"] = calls
+    return reply
+
+
+async def test_a_reply_with_two_tool_calls_keeps_both_in_the_history_and_runs_the_first(
+    tmp_path, environment, chat_server
+):
+    """The next request shows the reply as generated, both calls, then one tool result: only the first call ran.
+    Vanillux2 alone would send just the first call, which splits the trial into two training samples."""
+    chat_server.replies = [_reply("echo first", "echo second"), _reply(f"echo {SUBMIT_MARKER}")]
+    agent = TmaxTrainingAgent(
+        logs_dir=tmp_path / "logs", model_name="hosted_vllm/fake", command_timeout=2, api_base=chat_server.api_base
+    )
+    await agent.setup(environment)
+    context = AgentContext()
+    await agent.run("task", environment, context)
+    assert context.metadata == {"submitted": True}
+    history = chat_server.bodies[1]["messages"]
+    replies = [m for m in history if m["role"] == "assistant"]
+    assert [json.loads(c["function"]["arguments"])["command"] for c in replies[0]["tool_calls"]] == [
+        "echo first",
+        "echo second",
+    ]
+    results = [m for m in history if m["role"] == "tool"]
+    assert [m["tool_call_id"] for m in results] == ["call_0"]
+    assert "first" in results[0]["content"] and "second" not in results[0]["content"]
