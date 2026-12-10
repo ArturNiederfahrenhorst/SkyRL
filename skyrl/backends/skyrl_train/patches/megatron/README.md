@@ -39,6 +39,7 @@ Tests for this folder mirror its layout, so they are found and deleted together 
 | `patches/megatron/test_dist_ckpt_exchange_wait.py` (CPU) | `patch_dist_ckpt_exchange_wait.py` |
 | `patches/megatron/test_mtp_roll_allgather.py` (CPU) | `patch_mtp_roll_allgather.py` vs megatron-core's P2P exchange (gloo, CP=4), install gating |
 | `gpu_ci/patches/megatron/test_mtp_roll_allgather_nccl.py` | `patch_mtp_roll_allgather.py` vs megatron-core's P2P exchange on NCCL (CP=2/4/8, one node) |
+| `patches/megatron/test_batched_lora_merge.py` (CPU) | `patch_batched_lora_merge.py` vs Megatron-Bridge's per-weight merge: grouped and local experts, shared and per-expert adapters, EP-gathered and TP-split adapters, canonical adapters, zero `B` |
 
 The end-to-end GLM-5.3-Flash rows stay with the other models: `glm-5.3-flash-4layer_*` in
 `gpu_ci/megatron/test_megatron_models.py` and `test_megatron_lora_models.py`. When removing a patch,
@@ -369,6 +370,26 @@ dist-checkpoint saving raises `TypeError`.
   silent no-op if Bridge drops `PackedPerExpertLinear`, so check the class still exists.
 - **Remove:** the `apply_packed_per_expert_sharded_state_dict_patch()` call and import in
   `megatron_worker.py`, and the module.
+
+### `patch_batched_lora_merge.py`: Megatron-Bridge LoRA merge, no upstream PR yet
+
+With `merge_lora=true`, `MegatronPeftBridge._merge_lora_adapter_weights` merges each HF weight of a
+conversion task through its own `_merge_single_adapter_weight` call (fp32 upcast of the whole base,
+`B @ A`, add, cast back). A routed-expert task holds one tensor per EP rank, so models with
+per-expert adapters run one merge per expert matrix: ~36k per sync on GLM-5.3-Flash, where a
+py-spy profile put 96-97% of a ~10 min weight sync in them. The patch defers those calls inside
+`_merge_lora_adapter_weights` (they return placeholders) and computes them afterwards in
+`batched_lora_merge`: a merge whose `B` is all zeros returns the base unchanged, the rest run as one
+`bmm` per group of same-shaped weights, in chunks of at most 128 MiB of fp32 delta. Upstream still
+picks each weight's adapter slice (EP gather, expert index, fused gate/up and QKV splits, canonical
+adapters); the arithmetic per element is upstream's. The grouped-export path
+(`_merge_grouped_export_adapter_weights`, fused 3-D expert checkpoints) is not batched.
+- **Landed?** `_merge_lora_adapter_weights` no longer calls `_merge_single_adapter_weight` once per
+  weight (the patch then logs a warning and does nothing). It raises if `_merge_single_adapter_weight`'s
+  signature changes; `test_batched_lora_merge.py` fails if the patch stops applying.
+- **Remove:** the `apply_batched_lora_merge_patch()` call and import in `megatron_worker.py`, the
+  module, its CPU test, `skyrl/benchmarks/bench_lora_merge.py`, and the sentence on it in
+  `.agents/docs/weight_sync.md`.
 
 ### `patch_dsa_hybrid_indexer.py`: SkyRL-only, no upstream counterpart
 

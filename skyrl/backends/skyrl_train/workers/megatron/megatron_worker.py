@@ -70,6 +70,9 @@ from skyrl.backends.skyrl_train.distributed.megatron.rank_microbatch import (
 from skyrl.backends.skyrl_train.inference_servers.remote_inference_client import (
     SKYRL_LORA_ADAPTER_NAME,
 )
+from skyrl.backends.skyrl_train.patches.megatron.patch_batched_lora_merge import (
+    apply_batched_lora_merge_patch,
+)
 from skyrl.backends.skyrl_train.patches.megatron.patch_clip_grads_mixed_dtype import (
     apply_clip_grads_mixed_dtype_patch,
 )
@@ -190,6 +193,8 @@ apply_distopt_mixed_dtype_group_index_patch()
 # Grad norm / clip over mixed fp32/bf16 decoupled grads (precision-aware optimizer on mHC models).
 # TODO: remove once NVIDIA/Megatron-LM#7279 is in the pinned megatron-core (see patches/megatron/README.md).
 apply_clip_grads_mixed_dtype_patch()
+# merge_lora=true exports: merge the LoRA deltas of one conversion task in batched GEMMs, skipping zero adapters.
+apply_batched_lora_merge_patch()
 
 
 # Selective-recompute modules an attention variant cannot take.

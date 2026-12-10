@@ -134,6 +134,10 @@ there first.
   attention sinks) and integer tables keep their dtype, so vLLM routes as the trainer does.
   `MegatronStackedWeightSource` (sharded RDT) applies the same rule, and its PP-local
   metadata exchange carries each name's dtype so every stage declares the same ones.
+  With LoRA and `merge_lora=true` the export merges the adapter into every adapted weight.
+  `patches/megatron/patch_batched_lora_merge.py` computes the merges of one conversion task
+  (one tensor per EP rank for a routed expert) as batched GEMMs and returns the base weight
+  as-is while an adapter's `B` is zero (the first sync of a run, experts nothing was routed to).
 - `LoraAdapterWeightSource` / `MegatronLoraAdapterSource` — a PEFT adapter rather than the
   model, for `lora.sync_mode=memory` (see *Targets* below). The one source that must be
   **prepared before the send**: the dedupe decides which keys exist, so one export has to
