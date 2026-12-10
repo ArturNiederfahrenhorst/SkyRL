@@ -1393,6 +1393,9 @@ def prepare_runtime_environment(cfg: SkyRLTrainConfig) -> dict[str, str]:
         "VLLM_ALLREDUCE_USE_SYMM_MEM",
         # Programmatic dependent launch in vLLM's LoRA kernels; =1 turns it off.
         "VLLM_LORA_DISABLE_PDL",
+        # One FlashInfer cubin directory for every worker on a node: each worker's own uv environment
+        # would otherwise re-point FlashInfer's shared header symlinks and race the other workers.
+        "FLASHINFER_CUBIN_DIR",
         # Ray sets OMP_NUM_THREADS=num_cpus (1 per policy actor) unless the runtime env has it,
         # which leaves the CPU-offloaded optimizer step single-threaded.
         "OMP_NUM_THREADS",
@@ -1402,6 +1405,8 @@ def prepare_runtime_environment(cfg: SkyRLTrainConfig) -> dict[str, str]:
         "TORCH_SHOW_CPP_STACKTRACES",
         "TORCH_USE_CUDA_DSA",
         "NCCL_DEBUG",
+        # NVLink multicast (NVLS) in NCCL; =0 avoids it on nodes whose multicast setup hangs.
+        "NCCL_NVLS_ENABLE",
     ):
         if value := os.environ.get(var_name):
             logged_value = "[REDACTED]" if var_name == "HF_TOKEN" else value
