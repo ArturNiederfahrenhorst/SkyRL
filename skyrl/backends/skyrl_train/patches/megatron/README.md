@@ -20,6 +20,8 @@ Tests for this folder mirror its layout, so they are found and deleted together 
 |---|---|
 | `patches/megatron/glm5_next/test_dsa_kpool_math.py` (CPU) | megatron-core k-pool key compression vs HF |
 | `patches/megatron/mcore_ext/test_run_mlp.py` (CPU) | `mcore_ext/mhc_transformer_layer.py` `run_mlp`: chunks in eval too, passes megatron-core's MoE keyword arguments |
+| `patches/megatron/mcore_ext/test_mhc_full_recompute.py` (CPU) | `mcore_ext/mhc_transformer_layer.py` under megatron-core's full recompute (output and gradients vs no recompute, saved activations; MoE with MLP chunking and routing replay); the worker keeps GLM-5.3-Flash on full recompute |
+| `gpu_ci/patches/megatron/mcore_ext/test_mhc_full_recompute_glm.py` | the same comparison on GLM-5.3-Flash's real layers (KDA, DSA, TE MoE) from the 4-layer checkpoint's config, bf16, plus peak memory |
 | `gpu_ci/patches/megatron/glm5_next/test_dsa_kpool.py` | megatron-core k-pool top-k selection at GLM-5.3-Flash's shapes, query chunking |
 | `gpu_ci/patches/megatron/mcore_ext/test_modules_vs_hf.py` | `mcore_ext/kda.py`, and megatron-core's mHC module as `glm5_next` configures it, vs HF |
 | `gpu_ci/patches/megatron/test_dsa_index_share_recompute.py` | `patch_dsa_index_share.py` |
@@ -150,25 +152,26 @@ were measured that way.
   no `NotImplementedError` for MoE. Check that it honors `mlp_chunks_for_training` before switching.
   - Status at megatron-core `73c11cf6`: upstream's layer accepts MoE (it only rejects MoE CUDA-graph
     scopes), builds a `HyperConnectionModule` that has (a), and allows full recompute with mHC. It
-    still chunks the MLP in training only. Not switched yet, because the switch changes two things
-    that the roundtrip rows do not measure: eval forwards lose the chunking unless a subclass
-    overrides `_run_mlp`, and full recompute stops being downgraded to selective (see the worker
-    block below), which changes activation memory at long context. Measure both at the recipes'
-    scale (B200, 32k+ tokens per rank) when switching.
+    still chunks the MLP in training only. Not switched yet: eval forwards would lose the chunking
+    unless a subclass overrides `_run_mlp`, which the roundtrip rows do not measure. Measure it at
+    the recipes' scale (B200, 32k+ tokens per rank) when switching.
+  - Full recompute: megatron-core `ed9c2c8c` rejected `enable_mhc_connections` with
+    `recompute_granularity="full"` in `TransformerConfig`; `73c11cf6` allows it, and its
+    `checkpointed_forward` makes the n-stream checkpoint input viewless. Our layer runs under it
+    (`TransformerBlock` checkpoints each layer's `[s, b, n * hidden]` input and reruns the layer in
+    backward); `test_mhc_full_recompute.py` checks the gradients.
 - **Remove:**
   - `glm5_next/layer_specs.py`: build the specs on megatron-core's layer.
-  - `workers/megatron/megatron_worker.py`: the `enable_mhc_connections` block in `init_configs`
-    downgrades `recompute_granularity="full"` to selective and drops `'mhc'`. It exists because
-    megatron-core rejects mHC under full recompute, and our layer doesn't implement the mHC
-    recompute managers that megatron-core's suggested alternative (`'mhc'` in
-    `recompute_modules`) needs. With upstream's layer, keep a downgrade from full to selective
-    **with** `'mhc'` in `recompute_modules`, or delete the block entirely if upstream now allows
-    full recompute with mHC. SkyRL's default config is full recompute, and the GLM roundtrip
-    tests run on defaults.
+  - `workers/megatron/megatron_worker.py`: `downgrade_full_recompute_for_mhc` turns full recompute
+    into selective (without `'mhc'`) for mHC models other than GLM-5.3-Flash (DeepSeek-V4 / V4.1),
+    and exempts GLM by its provider class (`Glm5NextModelProvider`). Keep GLM on full recompute
+    with upstream's layer: if the provider class changes, update that check. Selective `'mhc'`
+    recompute needs megatron-core's recompute managers, which upstream's layer has and ours lacks.
   - Delete `mcore_ext/mhc_transformer_layer.py`.
 - **Verify:** `gpu_ci/patches/megatron/mcore_ext/test_modules_vs_hf.py::test_hyper_connection_matches_hf`,
-  `patches/megatron/mcore_ext/test_run_mlp.py`; the GLM roundtrip rows.
-  These run with the default full recompute, so they exercise the worker block above.
+  `patches/megatron/mcore_ext/test_run_mlp.py`, `patches/megatron/mcore_ext/test_mhc_full_recompute.py`,
+  `gpu_ci/patches/megatron/mcore_ext/test_mhc_full_recompute_glm.py`; the GLM roundtrip rows. These run
+  with the default full recompute; the LoRA row's training step is the one that recomputes.
 
 ### NVIDIA/Megatron-LM#7522: k-pool DSA indexer (landed)
 

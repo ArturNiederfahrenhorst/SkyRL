@@ -218,6 +218,34 @@ def drop_unsupported_recompute_modules(provider) -> None:
     )
 
 
+def downgrade_full_recompute_for_mhc(provider) -> None:
+    """Turn full activation recompute into selective recompute for mHC models other than GLM-5.3-Flash.
+
+    GLM-5.3-Flash keeps full recompute: megatron-core's ``TransformerBlock`` checkpoints each layer's n-stream
+    input and reruns ``mcore_ext/mhc_transformer_layer.py``'s layer in backward. The other mHC models here are
+    DeepSeek-V4 / V4.1, whose attention shares per-forward state across layers (V4.1's asserts that full
+    recompute is off). For them, recompute the configured modules (``core_attn`` by default) selectively,
+    without ``mhc``.
+    """
+    if not getattr(provider, "enable_mhc_connections", False) or provider.recompute_granularity != "full":
+        return
+    from skyrl.backends.skyrl_train.patches.megatron.glm5_next.provider import (
+        Glm5NextModelProvider,
+    )
+
+    if isinstance(provider, Glm5NextModelProvider):
+        return
+    provider.recompute_granularity = "selective"
+    provider.recompute_modules = [m for m in (provider.recompute_modules or ["core_attn"]) if m != "mhc"]
+    provider.recompute_method = None
+    provider.recompute_num_layers = None
+    logger.info(
+        "Hyper-connection model: activation recompute downgraded from full to selective "
+        f"(recompute_modules={provider.recompute_modules}); this model's mHC layers do not support "
+        "full recompute."
+    )
+
+
 def default_cp_comm_type_for_sliding_window(config) -> None:
     """Default ``cp_comm_type`` to ``"a2a"`` under context parallelism with sliding-window attention.
 
@@ -539,23 +567,7 @@ class MegatronWorker:
         for k, v in transformer_config_kwargs.items():
             setattr(provider, k, v)
 
-        # SkyRL's mHC (hyper-connection) layer was written when megatron-core rejected mHC models
-        # under full activation recompute, and it does not implement the mHC recompute managers
-        # that selective recompute with "mhc" in recompute_modules needs. So downgrade full
-        # recompute to selective recompute of the remaining modules. megatron-core allows full
-        # recompute with its own mHC layer since NVIDIA/Megatron-LM#7521; this block goes when
-        # GLM-5.3-Flash moves to that layer (see patches/megatron/README.md).
-        if getattr(provider, "enable_mhc_connections", False) and provider.recompute_granularity == "full":
-            provider.recompute_granularity = "selective"
-            provider.recompute_modules = [m for m in (provider.recompute_modules or ["core_attn"]) if m != "mhc"]
-            provider.recompute_method = None
-            provider.recompute_num_layers = None
-            logger.info(
-                "Hyper-connection model: activation recompute downgraded from full to selective "
-                f"(recompute_modules={provider.recompute_modules}); mHC is not compatible with "
-                "full recompute."
-            )
-
+        downgrade_full_recompute_for_mhc(provider)
         drop_unsupported_recompute_modules(provider)
 
         # megatron bridge resolves the HF config's `layer_types` into an explicit per-layer list

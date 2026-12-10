@@ -4,7 +4,9 @@ GLM-5.3-Flash needs mHC on every block, with a MoE MLP in all but the first laye
 written when megatron-core's own ``HyperConnectionTransformerLayer`` rejected MoE MLP submodules.
 Since NVIDIA/Megatron-LM#7521 megatron-core's layer accepts them; ``patches/megatron/README.md``
 says what is left to check before this layer is replaced by it. This layer chunks the MLP/MoE in
-eval forwards as well (``run_mlp``), and it does not implement mHC activation recompute.
+eval forwards as well (``run_mlp``). It runs under megatron-core's full activation recompute, where
+``TransformerBlock`` checkpoints each layer's n-stream input and reruns the layer in backward. It
+does not implement selective ``"mhc"`` recompute (megatron-core's mHC recompute managers).
 
 The n residual streams travel between layers as ``[s, b, n * hidden_size]``;
 ``TransformerBlock`` owns the block-boundary expand (replication) and contract (unweighted mean)

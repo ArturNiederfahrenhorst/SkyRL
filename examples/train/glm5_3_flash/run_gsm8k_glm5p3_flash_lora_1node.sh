@@ -161,13 +161,13 @@ uv run --isolated --extra megatron -m skyrl.train.entrypoints.main_base \
   trainer.policy.megatron_config.moe_enable_routing_replay=$ENABLE_ROUTING_REPLAY \
   generator.inference_engine.enable_return_routed_experts=$ENABLE_ROUTING_REPLAY \
   trainer.policy.megatron_config.transformer_config_kwargs.sequence_parallel=true \
-  `# mHC is not compatible with full activation recompute in this megatron-core ("enable_mhc_connections` \
-  `# is not yet compatible with full activation recompute"), so this must be selective with 'mhc' in` \
-  `# recompute_modules -- but SkyRL's HyperConnectionTransformerLayer then rejects 'mhc' itself (it` \
-  `# does not thread mcore's CheckpointWithoutOutputManager, so accepting it would silently drop the` \
-  `# recompute), and also rejects 'layernorm'/'mlp'. That leaves core_attn + moe. Selective` \
-  `# additionally requires recompute_num_layers to be None. 'gdn' is not a valid choice either` \
-  `# (megatron-core has gdp_qkv/gdn_norm_out/gdp_in_proj instead, each gated on an attention variant).` \
+  `# Selective recompute of core_attn + moe. Full recompute (SkyRL's default: uniform, 1 layer) also` \
+  `# works with mHC and stores only each layer's input, which is what long samples (32k+ tokens) need.` \
+  `# Within selective, SkyRL's HyperConnectionTransformerLayer rejects 'mhc' (it does not thread` \
+  `# mcore's CheckpointWithoutOutputManager, so accepting it would silently drop the recompute) and` \
+  `# 'layernorm'/'mlp'. Selective additionally requires recompute_num_layers to be None. 'gdn' is not a` \
+  `# valid choice either (megatron-core has gdp_qkv/gdn_norm_out/gdp_in_proj instead, each gated on an` \
+  `# attention variant).` \
   trainer.policy.megatron_config.transformer_config_kwargs.recompute_granularity="selective" \
   trainer.policy.megatron_config.transformer_config_kwargs.recompute_modules=[core_attn,moe] \
   `# DEFAULT_TRANSFORMER_CONFIG_KWARGS injects uniform/1, which selective rejects -- null them.` \
