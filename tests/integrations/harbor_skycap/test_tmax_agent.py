@@ -24,6 +24,7 @@ from harbor.environments.base import ExecResult
 from harbor.models.agent.context import AgentContext
 from rl_data.generator.sample_solutions import SUBMIT_MARKER
 
+from examples.train_integrations.harbor_skycap.tmax import tmax_agent
 from examples.train_integrations.harbor_skycap.tmax.tmax_agent import TmaxTrainingAgent
 
 pytestmark = pytest.mark.asyncio
@@ -124,6 +125,43 @@ async def test_cwd_and_exports_persist_and_stdin_is_empty(tmp_path, environment)
     await agent._execute_bash(f"cd {tmp_path}/work && export TMAX_TEST_VAR=kept", environment)
     result = await agent._execute_bash("pwd; echo $TMAX_TEST_VAR; cat; echo eof", environment)
     assert result.stdout.split("\n")[:3] == [str((tmp_path / "work").resolve()), "kept", "eof"]
+
+
+@pytest.mark.parametrize(
+    "files, preset, kwargs, expected",
+    [
+        ({"cpu.max": "200000 100000\n"}, {}, {}, "2 2 2"),  # cgroup v2: a quota of 2 CPUs
+        ({"cpu.max": "150000 100000\n"}, {}, {}, "2 2 2"),  # rounded up
+        ({"cpu/cpu.cfs_quota_us": "300000\n", "cpu/cpu.cfs_period_us": "100000\n"}, {}, {}, "3 3 3"),  # cgroup v1
+        ({"cpu.max": "max 100000\n"}, {}, {}, "- - -"),  # no quota: the libraries see the real CPU count
+        ({"cpu.max": "200000 100000\n"}, {"OPENBLAS_NUM_THREADS": "1"}, {}, "1 2 2"),  # the command's own value wins
+        ({"cpu.max": "200000 100000\n"}, {}, {"limit_command_threads": False}, "- - -"),
+    ],
+)
+async def test_threaded_libraries_get_the_sandboxs_cpu_quota(
+    tmp_path, environment, monkeypatch, files, preset, kwargs, expected
+):
+    """A sandbox reports the host's CPUs; OpenBLAS sized to them can't import under the 2 GiB limit."""
+    cgroup = tmp_path / "cgroup"
+    for name, content in files.items():
+        (cgroup / name).parent.mkdir(parents=True, exist_ok=True)
+        (cgroup / name).write_text(content)
+    monkeypatch.setattr(tmax_agent, "_CGROUP_ROOT", str(cgroup))
+    for var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+        monkeypatch.delenv(var, raising=False)
+    for var, value in preset.items():
+        monkeypatch.setenv(var, value)
+    agent = await make_agent(tmp_path, environment, **kwargs)
+    result = await agent._execute_bash(
+        'echo "${OPENBLAS_NUM_THREADS:--} ${OMP_NUM_THREADS:--} ${MKL_NUM_THREADS:--}"', environment
+    )
+    assert result.stdout == f"{expected}\n"
+
+
+async def test_a_finished_command_has_no_watchdog_noise_on_stderr(tmp_path, environment):
+    agent = await make_agent(tmp_path, environment)
+    result = await agent._execute_bash("echo out; echo err >&2", environment)
+    assert (result.stdout, result.stderr) == ("out\n", "err\n")
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="ulimit -v is not enforced on macOS")

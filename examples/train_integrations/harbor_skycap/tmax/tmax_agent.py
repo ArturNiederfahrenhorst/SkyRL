@@ -9,7 +9,8 @@ open until the agent timeout, and a command timeout only ends that one action.
 `TmaxTrainingAgent` ports that wrapper and adds the two reports core harbor_skycap reads:
 
 - Each command runs under `_command_script`: `setsid`, stdin /dev/null, output to files under Vanillux2's state dir,
-  `ulimit -v` (`command_memory_limit_kb`, 2 GiB), and a watchdog in the script itself that kills the command's
+  `ulimit -v` (`command_memory_limit_kb`, 2 GiB), OpenBLAS/OpenMP/MKL threads capped at the sandbox's CPU quota
+  (`limit_command_threads`; see `_thread_limit_lines`), and a watchdog in the script itself that kills the command's
   process group at `command_timeout` (TERM, then KILL after 1 s) and returns what the command printed so far, after
   Tmax's `Command timed out after <n>s.` line on stderr. The deadline is enforced here rather than by the backend
   because Daytona's `timeout <n> bash -c ...` signals only the outer shell; Harbor's exec timeout is kept as a
@@ -26,8 +27,8 @@ open until the agent timeout, and a command timeout only ends that one action.
   Vanillux2 and Tmax's training. Vanillux2 also deletes the other calls from the history, which changes the
   reply's tokens on the next request and splits the trial into two training samples (`_restore_generated_tool_calls`).
 
-Kwargs (Harbor's `agent.kwargs`): Vanillux2's, plus `end_on_command_timeout: bool = True` and
-`command_memory_limit_kb: int | None = 2097152` (None or 0 disables the limit).
+Kwargs (Harbor's `agent.kwargs`): Vanillux2's, plus `end_on_command_timeout: bool = True`,
+`command_memory_limit_kb: int | None = 2097152` (None or 0 disables the limit) and `limit_command_threads: bool = True`.
 """
 
 from __future__ import annotations
@@ -49,17 +50,51 @@ from Vanillux2Agent.agent import Vanillux2Agent, _CommandResult
 _BACKEND_GRACE_SEC = 30
 _TIMEOUT_EXIT_CODE = 124
 _DEFAULT_MEMORY_LIMIT_KB = 2 * 1024 * 1024
+_CGROUP_ROOT = "/sys/fs/cgroup"
 
 
 class _CommandTimedOut(Exception):
     pass
 
 
-def _command_script(inner: str, *, deadline_sec: int, memory_limit_kb: int | None, state_dir: str, marker: str) -> str:
+def _thread_limit_lines(cgroup_root: str) -> str:
+    """Shell lines that cap OpenBLAS, OpenMP and MKL threads at the sandbox's CPU quota (cgroup v2 `cpu.max`, else
+    v1 `cfs_quota_us / cfs_period_us`, rounded up), unless the command's environment already sets them.
+
+    A Daytona sandbox gets 2 CPUs but reports the host's 48-96, and threaded libraries size their pools from that:
+    OpenBLAS reserves ~40 MiB of address space per thread, so under the 2 GiB `ulimit -v` an `import numpy` or
+    `import pandas` fails (`pthread_create failed for thread 45 of 48`) or hangs until the command deadline, which
+    ends the run at reward 0. That was 49% of the zero rewards of the GLM-5.3-Flash runs (2026-12-10)."""
+    q = shlex.quote
+    return f"""_vx_cpus=""
+if read -r _vx_q _vx_p 2>/dev/null < {q(cgroup_root + "/cpu.max")} && [ "$_vx_q" != max ]; then
+    _vx_cpus=$(( (_vx_q + _vx_p - 1) / _vx_p ))
+elif read -r _vx_q 2>/dev/null < {q(cgroup_root + "/cpu/cpu.cfs_quota_us")} && [ "$_vx_q" -gt 0 ] \\
+        && read -r _vx_p 2>/dev/null < {q(cgroup_root + "/cpu/cpu.cfs_period_us")}; then
+    _vx_cpus=$(( (_vx_q + _vx_p - 1) / _vx_p ))
+fi
+if [ -n "$_vx_cpus" ]; then
+    export OPENBLAS_NUM_THREADS="${{OPENBLAS_NUM_THREADS:-$_vx_cpus}}" OMP_NUM_THREADS="${{OMP_NUM_THREADS:-$_vx_cpus}}" \\
+        MKL_NUM_THREADS="${{MKL_NUM_THREADS:-$_vx_cpus}}"
+fi
+"""
+
+
+def _command_script(
+    inner: str,
+    *,
+    deadline_sec: int,
+    memory_limit_kb: int | None,
+    state_dir: str,
+    marker: str,
+    limit_threads: bool = True,
+    cgroup_root: str = _CGROUP_ROOT,
+) -> str:
     """The bash script one command runs as. Exit code: the command's, or 124 without `marker` when the watchdog or
     a signal to this script ended it. `marker` is written only when the command itself exited 124."""
     q = shlex.quote
     ulimit = f"ulimit -v {int(memory_limit_kb)} 2>/dev/null || true\n" if memory_limit_kb else ""
+    threads = _thread_limit_lines(cgroup_root) if limit_threads else ""
     return f"""mkdir -p {q(state_dir)} 2>/dev/null
 _vx_out="$(mktemp {q(state_dir)}/.out.XXXXXX)" && _vx_err="$(mktemp {q(state_dir)}/.err.XXXXXX)" || exit 125
 _vx_pid=""
@@ -74,7 +109,7 @@ _vx_collect() {{
 }}
 _vx_cancel() {{
     trap '' HUP INT TERM USR1
-    [ -n "$_vx_dog" ] && _vx_kill_group KILL "$_vx_dog"
+    [ -n "$_vx_dog" ] && {{ _vx_kill_group KILL "$_vx_dog"; wait "$_vx_dog"; }} 2>/dev/null
     if [ -n "$_vx_pid" ]; then
         # The command runs in its own session; this reaches the children it started, servers included.
         _vx_kill_group TERM "$_vx_pid"
@@ -93,7 +128,7 @@ trap '_vx_cancel 143' TERM
 # Output to files, so a backgrounded child holds a file, not the exec's pipe, and the exec returns.
 (
 trap - HUP INT QUIT TERM USR1
-{ulimit}if command -v setsid >/dev/null 2>&1; then exec setsid bash -c {q(inner)}; fi
+{threads}{ulimit}if command -v setsid >/dev/null 2>&1; then exec setsid bash -c {q(inner)}; fi
 exec bash -c {q(inner)}
 ) >"$_vx_out" 2>"$_vx_err" </dev/null &
 _vx_pid=$!
@@ -109,7 +144,9 @@ _vx_dog=$!
 wait "$_vx_pid"
 _vx_ec=$?
 trap '' USR1
-_vx_kill_group KILL "$_vx_dog"
+# Reap the killed watchdog quietly: bash otherwise appends "<pid> Killed ( ... sleep <n>; kill -USR1 ... )" to the
+# stderr of every command the model sees.
+{{ _vx_kill_group KILL "$_vx_dog"; wait "$_vx_dog"; }} 2>/dev/null
 trap - HUP INT TERM
 [ "$_vx_ec" -eq {_TIMEOUT_EXIT_CODE} ] && printf '{_TIMEOUT_EXIT_CODE}\\n' > {q(marker)}
 _vx_collect
@@ -132,11 +169,13 @@ class TmaxTrainingAgent(Vanillux2Agent):
         *args: Any,
         end_on_command_timeout: bool = True,
         command_memory_limit_kb: int | None = _DEFAULT_MEMORY_LIMIT_KB,
+        limit_command_threads: bool = True,
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
         self.end_on_command_timeout = end_on_command_timeout
         self.command_memory_limit_kb = command_memory_limit_kb
+        self.limit_command_threads = limit_command_threads
         self._submitted = False
         # Tool calls of replies that called more than one tool, by the first call's id (see
         # `_restore_generated_tool_calls`).
@@ -244,6 +283,8 @@ class TmaxTrainingAgent(Vanillux2Agent):
             memory_limit_kb=self.command_memory_limit_kb,
             state_dir=state_dir,
             marker=marker,
+            limit_threads=self.limit_command_threads,
+            cgroup_root=_CGROUP_ROOT,
         )
         result = await environment.exec(command=script, timeout_sec=self.command_timeout + _BACKEND_GRACE_SEC)
         timed_out = False
