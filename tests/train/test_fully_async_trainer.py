@@ -7,7 +7,7 @@ UID tracking, and the consumer's exhaustion-aware buffer drain.
 import asyncio
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from torchdata.stateful_dataloader import StatefulDataLoader
@@ -18,6 +18,7 @@ from skyrl.train.fully_async_trainer import (
     _AsyncDataloader,
     _AsyncStalenessManager,
 )
+from skyrl.train.trainer import RayPPOTrainer
 from skyrl.train.utils.async_utils import BackgroundFailure
 
 
@@ -308,8 +309,6 @@ def test_subclass_hooks_run_in_order_around_the_step(monkeypatch):
     """A subclass sees its hooks in this order per step: before training, training, checkpoint (when
     ``_checkpoint_before_weight_sync`` returns ``True``), weight sync. ``_after_training_loop`` runs once,
     before the final checkpoint."""
-    from unittest.mock import MagicMock
-
     from skyrl.train.fully_async_trainer import FullyAsyncRayPPOTrainer
     from tests.train.test_rl_callbacks import (
         _FAKE_CKPT_PATH,
@@ -412,11 +411,11 @@ def test_subclass_hooks_run_in_order_around_the_step(monkeypatch):
 
 
 def _logged_steps(monkeypatch, trainer_cls) -> list[dict]:
-    """Runs one 2-step epoch of ``trainer_cls`` with generation and the models stubbed, and returns what each
-    step logs. Every step trains on ``_stub_training_input()`` (4 tokens) on 2 policy GPUs."""
-    from unittest.mock import MagicMock
-
+    """Runs one 2-step epoch of ``trainer_cls`` with generation, the models, eval and checkpoint writes stubbed,
+    and returns what each step logs. Every step trains on ``_stub_training_input()`` (4 tokens) on 2 policy GPUs,
+    then evaluates and saves a checkpoint."""
     from tests.train.test_rl_callbacks import (
+        _FAKE_CKPT_PATH,
         DummyDataset,
         _build_test_cfg,
         _stub_training_input,
@@ -424,7 +423,8 @@ def _logged_steps(monkeypatch, trainer_cls) -> list[dict]:
 
     is_async = trainer_cls is FullyAsyncRayPPOTrainer
     cfg = _build_test_cfg()
-    cfg.trainer.eval_interval = 0
+    cfg.trainer.eval_interval = 1
+    cfg.trainer.ckpt_interval = 1
     cfg.trainer.placement.policy_num_gpus_per_node = 2
     cfg.trainer.policy_mini_batch_size = cfg.trainer.train_batch_size
     cfg.trainer.algorithm.policy_loss_type = "rollout_is"
@@ -453,6 +453,8 @@ def _logged_steps(monkeypatch, trainer_cls) -> list[dict]:
     monkeypatch.setattr(trainer, "fwd_logprobs_values_reward", lambda batch: batch)
     monkeypatch.setattr(trainer, "compute_advantages_and_returns", lambda batch: batch)
     monkeypatch.setattr(trainer, "train_critic_and_policy", train_critic_and_policy)
+    monkeypatch.setattr(trainer, "eval", AsyncMock(return_value={"eval/score": 0.5}))
+    monkeypatch.setattr(trainer, "save_checkpoints", lambda: _FAKE_CKPT_PATH)
     if is_async:
         uids = iter(range(4))
         output = {"prompt_token_ids": [[1]], "response_ids": [[2]], "rewards": [1.0], "loss_masks": [[1]]}
@@ -477,15 +479,15 @@ def _logged_steps(monkeypatch, trainer_cls) -> list[dict]:
 
 
 def test_the_async_trainer_logs_every_metric_the_sync_trainer_logs(monkeypatch):
-    """On the same batch, each fully async step logs every metric a synchronous step logs, except
-    ``timing/generate``: generation runs in the background, so an async step has no generation call to time."""
-    from skyrl.train.trainer import RayPPOTrainer
-
+    """On the same batch, each fully async step logs every key a synchronous step logs in this configuration,
+    except ``timing/generate``: generation runs in the background, so an async step has no generation call to
+    time."""
     sync_steps = _logged_steps(monkeypatch, RayPPOTrainer)
     async_steps = _logged_steps(monkeypatch, FullyAsyncRayPPOTrainer)
 
     assert len(sync_steps) == len(async_steps) == 2
     for sync_step, async_step in zip(sync_steps, async_steps):
+        assert {"timing/eval", "timing/save_checkpoints"} <= set(sync_step)
         assert set(sync_step) - set(async_step) == {"timing/generate"}
         for step in (sync_step, async_step):
             # The batch's 4 tokens over the time training took, per policy GPU.
