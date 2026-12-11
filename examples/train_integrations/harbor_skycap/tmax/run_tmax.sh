@@ -52,8 +52,8 @@
 #   DPPO_DELTA                 DPPO's binary total-variation threshold, both sides (default 0.1, Tmax's; SkyRL's
 #                              ApexAgents recipe uses 0.15)
 #   DPPO_RATIO_CAP             cap on each token's gradient weight, the importance ratio current / sampling
-#                              probability (default 10, Tmax's). The recipe's own loss, dppo_capped (dppo_capped.py,
-#                              through main_tmax.py); 0 uses SkyRL's uncapped dppo. A cap excludes CENTER=1
+#                              probability (default 10, Tmax's): SkyRL's trainer.algorithm.dppo.ratio_cap, which
+#                              score centering follows; 0 leaves dppo uncapped
 #   LOSS_REDUCTION             token_mean (default, Tmax's token-level loss) or prompt_mean (SkyRL's default)
 #   EVAL_TRIALS               TB-Lite trials per task (default 1; Tmax uses 3); 0 turns eval off
 #   EVAL_INTERVAL              steps between TB-Lite evals (default STEPS: before the first step and after the last)
@@ -248,14 +248,14 @@ case "$CENTER" in
      ) ;;
   *) echo "CENTER must be 0 or 1, got $CENTER" >&2; exit 1 ;;
 esac
-# Tmax's ratio cap needs the recipe's own loss, registered by main_tmax.py before SkyRL starts.
+POLICY_LOSS=dppo
 if [[ "$DPPO_RATIO_CAP" == 0 ]]; then
-  POLICY_LOSS=dppo
+  SWITCH_ARGS+=(trainer.algorithm.dppo.ratio_cap=null)
 else
-  [[ "$CENTER" == 1 ]] && { echo "CENTER=1 needs DPPO_RATIO_CAP=0: score centering supports only SkyRL's built-in dppo" >&2; exit 1; }
-  POLICY_LOSS=dppo_capped
+  SWITCH_ARGS+=(trainer.algorithm.dppo.ratio_cap="$DPPO_RATIO_CAP")
 fi
-export DPPO_RATIO_CAP
+# main_tmax.py registers the recipe's own capped loss only for a nonzero DPPO_RATIO_CAP; dppo needs none.
+export DPPO_RATIO_CAP=0
 case "$ASYNC" in
   0) PLACEMENT_ARGS=(
        trainer.placement.colocate_all=true

@@ -93,11 +93,10 @@ which keeps the logits in fp32 accumulators), vLLM with `engine_init_kwargs.hf_o
 (`torch.mm` with an fp32 output). Tmax instead keeps the head's weights in fp32 on both sides. Either way the
 trainer and the sampler compute the same fp32 logits, up to summation order.
 
-The cap is the recipe's own loss, `dppo_capped` (`dppo_capped.py`, registered by the recipe's entrypoint
-`main_tmax.py`): SkyRL's `dppo` weights each kept token's gradient by the uncapped ratio, while Tmax and DPPO's
-reference implementation use `min(ratio, 10)`. `DPPO_RATIO_CAP=0` falls back to SkyRL's `dppo`; score centering
-(`CENTER=1`) needs that fallback. With `dppo_capped`, synchronous training also runs the old-logprobs forward pass
-that SkyRL skips for its built-in `dppo`; the loss doesn't read it.
+The cap is SkyRL's `trainer.algorithm.dppo.ratio_cap`: each kept token's gradient is weighted by
+`min(ratio, 10)`, as in Tmax and DPPO's reference implementation, and score centering (`CENTER=1`) uses the same
+capped weight. `DPPO_RATIO_CAP=0` leaves the ratio uncapped. The loss needs no old-logprobs forward pass, so the
+trainer skips it.
 
 Still different from Tmax without `ASYNC=1`: Tmax trains fully asynchronously (up to 4 steps stale) with active
 sampling, which refills the batch after dropping zero-variance groups; synchronous training only drops them.
