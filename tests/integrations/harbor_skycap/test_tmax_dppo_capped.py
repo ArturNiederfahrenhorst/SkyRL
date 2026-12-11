@@ -52,6 +52,19 @@ def test_gradient_weight_is_min_ratio_cap():
     assert metrics["dppo_ratio_capped_frac"] == pytest.approx(1 / 5)
 
 
+@pytest.mark.parametrize("cap, registered", [("0", []), ("10", [10.0])])
+def test_entrypoint_registers_the_capped_loss_only_for_a_cap(monkeypatch, cap, registered):
+    """DPPO_RATIO_CAP=0 runs SkyRL's own dppo: the entrypoint must start without registering dppo_capped."""
+    from examples.train_integrations.harbor_skycap.tmax import main_tmax
+
+    calls = []
+    monkeypatch.setenv("DPPO_RATIO_CAP", cap)
+    monkeypatch.setattr(main_tmax, "register_dppo_capped", calls.append)
+    monkeypatch.setattr(main_tmax, "harbor_skycap_main", lambda: calls.append("main"))
+    main_tmax.main()
+    assert calls == registered + ["main"]
+
+
 @pytest.mark.parametrize("cap", [0.0, -1.0])
 def test_cap_must_be_positive(cap):
     with pytest.raises(ValueError, match="must be positive"):
