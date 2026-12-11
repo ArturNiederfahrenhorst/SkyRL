@@ -1407,6 +1407,11 @@ def prepare_runtime_environment(cfg: SkyRLTrainConfig) -> dict[str, str]:
         "NCCL_DEBUG",
         # NVLink multicast (NVLS) in NCCL; =0 avoids it on nodes whose multicast setup hangs.
         "NCCL_NVLS_ENABLE",
+        # Which NCCL network to use (e.g. IB). The image loads the aws-ofi-nccl plugin, which picks libfabric's tcp
+        # provider on InfiniBand nodes without EFA.
+        "NCCL_NET",
+        # Which IB devices NCCL may use (e.g. ^mlx5_bond_0 to leave out a RoCE management bond).
+        "NCCL_IB_HCA",
     ):
         if value := os.environ.get(var_name):
             logged_value = "[REDACTED]" if var_name == "HF_TOKEN" else value
