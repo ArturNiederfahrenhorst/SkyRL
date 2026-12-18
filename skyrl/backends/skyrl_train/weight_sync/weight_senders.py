@@ -230,8 +230,10 @@ def build_trainer_engine(
     source = source_factory(dtype, backend)
     draft_source = None
     # Every supported speculative method (MTP) drafts from the policy checkpoint. sharded_rdt needs no
-    # draft session: its plan carries the MTP layers, and its engines bake them into the drafter.
-    if getattr(ie_cfg, "speculative_config", None) is not None and backend != RDT_BACKEND:
+    # draft session: its plan carries the MTP layers, and its engines bake them into the drafter. A frozen
+    # drafter keeps the MTP head it booted with, so it needs none either.
+    frozen_drafter = getattr(ie_cfg, "frozen_drafter", False)
+    if getattr(ie_cfg, "speculative_config", None) is not None and backend != RDT_BACKEND and not frozen_drafter:
         draft_source = draft_source_factory(dtype)
 
     init_info, init_payload_fn = _build_sender_init_info(

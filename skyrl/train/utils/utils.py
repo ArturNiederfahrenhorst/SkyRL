@@ -399,10 +399,45 @@ def _apply_mtp_config(cfg: SkyRLTrainConfig):
         }
 
 
-def _validate_draft_weight_sync_cfg(cfg: SkyRLTrainConfig):
-    """Speculative decoding drafts with the policy's MTP head, so every weight sync must reach it."""
+def _validate_frozen_drafter_cfg(cfg: SkyRLTrainConfig):
+    """``frozen_drafter`` drafts with the checkpoint's MTP head, so the engines must load it and no sync may need it."""
+    from skyrl.backends.skyrl_train.weight_sync import get_transfer_strategy
+    from skyrl.backends.skyrl_train.weight_sync.register import RDT_BACKEND
+
     ie_cfg = cfg.generator.inference_engine
     spec = ie_cfg.speculative_config
+    if spec is None:
+        raise ValueError("generator.inference_engine.frozen_drafter=true needs a speculative_config to draft with")
+    method = spec.get("method") if isinstance(spec, dict) else getattr(spec, "method", None)
+    if method != "mtp":
+        raise ValueError(
+            f"frozen_drafter drafts with the checkpoint's MTP head, so speculative_config.method must be 'mtp' "
+            f"(got {method!r})"
+        )
+    engine_kwargs = getattr(ie_cfg, "engine_init_kwargs", None) or {}
+    load_format = engine_kwargs.get("load_format") if hasattr(engine_kwargs, "get") else None
+    if load_format == "dummy":
+        raise ValueError(
+            "frozen_drafter keeps the drafter's boot-time weights, which engine_init_kwargs.load_format='dummy' "
+            "leaves random: load the checkpoint (load_format 'auto')"
+        )
+    backend = get_transfer_strategy(ie_cfg.weight_sync_backend, cfg.trainer.placement.colocate_all)
+    if backend == RDT_BACKEND:
+        raise ValueError(
+            f"frozen_drafter is not supported with weight_sync_backend={RDT_BACKEND!r}: its engines bake the "
+            "drafter into the sync plan and expect the policy's MTP layers"
+        )
+
+
+def _validate_draft_weight_sync_cfg(cfg: SkyRLTrainConfig):
+    """Speculative decoding drafts with the policy's MTP head, so every weight sync must reach it.
+
+    Unless ``frozen_drafter``: then the drafter keeps the MTP head it booted with and no sync touches it."""
+    ie_cfg = cfg.generator.inference_engine
+    spec = ie_cfg.speculative_config
+    if getattr(ie_cfg, "frozen_drafter", False):
+        _validate_frozen_drafter_cfg(cfg)
+        return
     if spec is None:
         return
     if cfg.trainer.strategy != "megatron":

@@ -529,3 +529,45 @@ def test_trainer_init_does_not_compute_the_source_metadata(monkeypatch, backend)
     )
     assert seen == [[]] and Source.exports == 0
     assert [m.name for m in source.metadata] == ["w"] and Source.exports == 1
+
+
+@pytest.mark.parametrize("frozen_drafter, expect_draft_session", [(False, True), (True, False)])
+def test_frozen_drafter_skips_the_draft_session(monkeypatch, frozen_drafter, expect_draft_session):
+    """Under MTP spec decoding the sender follows every send with a draft session fed from the policy's MTP head. A
+    frozen drafter keeps the head it booted with, so no draft source is built and no draft session runs."""
+    from vllm.distributed.weight_transfer import factory
+
+    from skyrl.backends.skyrl_train import weight_sync
+    from skyrl.backends.skyrl_train.weight_sync import weight_senders
+
+    monkeypatch.setattr(weight_sync, "get_transfer_strategy", lambda *_: "nccl")
+    monkeypatch.setattr(weight_senders, "_build_sender_init_info", lambda **_: (SimpleNamespace(), None))
+    monkeypatch.setattr(weight_senders, "SkyrlWeightSyncClient", lambda *a, **k: SimpleNamespace())
+    monkeypatch.setattr(
+        factory.WeightTransferTrainerFactory, "trainer_init", staticmethod(lambda *a, **k: SimpleNamespace())
+    )
+    draft_calls = []
+    draft_source = object()
+
+    def draft_source_factory(dtype):
+        draft_calls.append(dtype)
+        return draft_source
+
+    engine = weight_senders.build_trainer_engine(
+        ie_cfg=SimpleNamespace(
+            weight_sync_backend="nccl",
+            model_dtype="bfloat16",
+            speculative_config={"method": "mtp", "num_speculative_tokens": 4},
+            frozen_drafter=frozen_drafter,
+        ),
+        colocate_all=False,
+        rank=0,
+        inference_world_size=1,
+        source_factory=lambda dtype, backend: _Source(),
+        draft_source_factory=draft_source_factory,
+        server_urls=["http://x"],
+        data_parallel_size=1,
+        base_model_path=None,
+    )
+    assert bool(draft_calls) is expect_draft_session
+    assert (engine.skyrl_draft_source is draft_source) is expect_draft_session

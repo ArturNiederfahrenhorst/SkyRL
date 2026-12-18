@@ -1726,6 +1726,14 @@ class InferenceEngineConfig(BaseConfig):
     speculative_config: Optional[Dict[str, Any]] = None
     """Speculative-decoding config passed through to vLLM for MTP drafter decoding.
     (needs ``policy.megatron_config.mtp_num_layers`` > 0 to train mtp). ``None`` disables it."""
+    frozen_drafter: bool = False
+    """Draft with the MTP head the engines load from the checkpoint at boot, and never sync it from the policy.
+
+    For policies trained without their MTP layer, e.g. GLM-5.3-Flash under pipeline parallelism, where megatron-core
+    rejects mHC + PP + MTP. Needs ``speculative_config`` with ``method: mtp``, engines that load real weights
+    (``engine_init_kwargs.load_format`` other than ``dummy``) and a weight sync other than ``sharded_rdt``. The target's
+    syncs still refresh the embedding and LM head the drafter shares with it; the MTP layer stays at the checkpoint,
+    so acceptance falls as the policy drifts from it."""
     external_proxy_url: Optional[str] = None
     """Data-plane URL (load-balanced router) for the new inference layer.
     Generation requests are sent here."""
