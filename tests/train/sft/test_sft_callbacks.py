@@ -291,9 +291,10 @@ def test_relaunch_from_checkpoint_keeps_the_epoch_numbers(monkeypatch, mock_disp
             cfg.resume_from = str(tmp_path / "first" / f"global_step_{resume_from}")
         recorder = RecorderCallback()
         trainer = SFTTrainer(cfg, skyrl_cfg=build_skyrl_config_for_sft(cfg), callbacks=[recorder])
+        # With num_epochs set, wiring the deps already loads the train data to count the steps.
+        monkeypatch.setattr(trainer, "_load_and_tokenize", lambda *_args, **_kw: _dummy_tokenized())
         attach_mock_sft_deps(trainer, mock_dispatch)
         trainer.tracker = MagicMock()
-        monkeypatch.setattr(trainer, "_load_and_tokenize", lambda *_args, **_kw: _dummy_tokenized())
         trainer.train()
         steps = [(snap["global_step"], snap["epoch"]) for name, snap in recorder.events if name == "on_step_end"]
         epoch_starts = [snap["epoch"] for name, snap in recorder.events if name == "on_epoch_start"]
