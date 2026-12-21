@@ -154,6 +154,14 @@ from skyrl.backends.skyrl_train.patches.vllm.patch_moe_expert_lora_rank import (
 
 apply_moe_expert_lora_rank_patch()
 
+# An MTP drafter's MoE layer (never LoRA-wrapped) on a LoRA-enabled engine: run it as the base MoE instead of
+# asserting a LoRA context. Needed for MTP speculative decoding with adapter-only LoRA sync (frozen_drafter).
+from skyrl.backends.skyrl_train.patches.vllm.patch_frozen_drafter_moe_lora import (  # noqa: E402
+    apply_frozen_drafter_moe_lora_patch,
+)
+
+apply_frozen_drafter_moe_lora_patch()
+
 # Runs in every vLLM worker process before the model is loaded, so the
 # LoRA-capability declaration is in place for the supports_lora() gate.
 from skyrl.backends.skyrl_train.patches.vllm_kimi_k25_lora import (  # noqa: E402
