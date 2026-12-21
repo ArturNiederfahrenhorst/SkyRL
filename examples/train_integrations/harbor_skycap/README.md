@@ -202,7 +202,7 @@ Advantage estimators that compare an instance's trials (`grpo`, `rloo`, `maxrl`)
 reward 0. `trainer.algorithm.zero_variance_filter` ignores masked trials, so it drops a group whose other trials
 all have the same reward.
 
-Two switches, both off by default, score a rollout that hit a limit as a failure instead (as Tmax trains):
+Two switches, both off by default, score a rollout that hit a limit as a failure instead:
 - **`generator.train_timeouts=true`:** an agent timeout or a verifier timeout (`VerifierTimeoutError`) trains at
   reward 0 and masks nothing; `timeout_mask_instance_fraction` no longer applies. An agent timeout that skycap
   captured nothing usable from counts as a 0 in its instance and trains nothing; a verifier timeout's agent
