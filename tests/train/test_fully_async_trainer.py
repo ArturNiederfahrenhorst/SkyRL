@@ -502,8 +502,8 @@ def test_the_async_trainer_logs_every_metric_the_sync_trainer_logs(monkeypatch):
 
 
 def test_the_batch_trajectory_ids_line_up_with_the_merged_rows(monkeypatch):
-    """With ``merge_stepwise_output``, postprocessing turns each trajectory's turns into one row: the IDs handed to
-    ``on_step_end`` are taken after it, one per row of the batch the policy trains on."""
+    """With merge_stepwise_output, each two-turn trajectory becomes one training row. The IDs passed to
+    on_step_end must describe those two rows, not the four pre-merge turns."""
     from unittest.mock import MagicMock
 
     from skyrl.train.generators.base import TrajectoryID

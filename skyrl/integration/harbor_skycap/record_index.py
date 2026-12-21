@@ -19,14 +19,6 @@ that once per step, as one version of the W&B artifact
   ``checksum=False``: W&B stores the URI and neither reads the store nor
   copies bytes. A local-only record is in the index only.
 
-Which trajectories a train step consumed depends on the trainer. The synchronous
-trainer generates each step's batch during the step, so the step takes every
-train record opened since the last one. The fully-async trainer
-(``fully_async=True``) trains groups generated while earlier steps trained, and
-drops some under ``trainer.fully_async.sample_full_batch``: a step takes the
-records of the groups in its batch and of those it dropped, and the records of
-groups still generating stay in the log for the step that consumes them.
-
 Nothing here is Harbor's: any skycap generator that adds its trajectories to a
 ``RecordLog`` gets the index.
 
