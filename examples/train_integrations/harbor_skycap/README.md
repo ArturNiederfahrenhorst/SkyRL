@@ -229,7 +229,7 @@ non-zero only when it pulled nothing.
 
 What's imposed on every call:
 - **Sampling:** `generator.sampling_params` (`temperature`, `top_p`, `top_k`, `min_p`), since the trainer computes logprobs with them.
-- **`cache_salt`:** derived from the policy's weight version when the trial starts, after the rate limiter lets it in (`generator.use_cache_salt`). The generator puts it in the trajectory's `meta`, and skycap sends it with every engine call of that trajectory. skycap ignores a `cache_salt` in a request body, so the generator refuses a trial config that sets one (`harbor_trial_config.agent.kwargs.llm_kwargs.extra_body.cache_salt`).
+- **`cache_salt`:** derived from the policy's weight version when the trial starts, after the rate limiter lets it in (`generator.use_cache_salt`). The generator puts it in the trajectory's `meta`, and skycap sends it with every engine call of that trajectory. skycap prefers a `cache_salt` in a request body, which would undo the per-version salt, so the generator refuses a trial config that sets one (`harbor_trial_config.agent.kwargs.llm_kwargs.extra_body.cache_salt`).
 - **Session id:** the trajectory id, sent to the router as `X-Session-ID`.
 
 Masking is the sibling's, from the same function (`skyrl/integration/harbor/masking.py`):

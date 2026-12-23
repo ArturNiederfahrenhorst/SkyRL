@@ -159,11 +159,13 @@ class HarborSkycapGenerator(GeneratorInterface):
         agent["model_name"] = f"hosted_vllm/{served}"
         kwargs = agent.setdefault("kwargs", {})
         if "cache_salt" in ((kwargs.get("llm_kwargs") or {}).get("extra_body") or {}):
-            # skycap salts each trajectory's calls itself and ignores a request's salt, so this one would do nothing.
+            # skycap prefers a request's salt to the trajectory's, so a fixed one would share prefix blocks across
+            # weight versions.
             raise ValueError(
-                "harbor_trial_config.agent.kwargs.llm_kwargs.extra_body.cache_salt has no effect: skycap salts every "
-                "call of a trajectory with the policy's weight version (generator.use_cache_salt) and ignores a "
-                "request's cache_salt. Remove it; generator.use_cache_salt=false turns salting off."
+                "harbor_trial_config.agent.kwargs.llm_kwargs.extra_body.cache_salt would override the salt skycap "
+                "gives every call of a trajectory from the policy's weight version (generator.use_cache_salt), so "
+                "calls would share prefix-cache blocks across weight versions. Remove it; "
+                "generator.use_cache_salt=false turns salting off."
             )
         # skycap has the tokens exactly; asking Harbor for them too is what forces the sibling to ban summarization.
         kwargs.pop("collect_rollout_details", None)

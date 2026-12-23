@@ -311,11 +311,11 @@ written, without samples, and a later `finish` runs the rule again.
 `pool.trajectory(meta, paths=...)` sets the rule a trajectory is finished
 with, including when its block raises before finishing.
 
-In tokens mode, a `cache_salt` in a trajectory's `meta` is sent with every
-engine call of that trajectory, so the engine's prefix cache is keyed on it
-whether or not the harness forwards one, and a `cache_salt` in a request body is
-ignored. Text mode forwards the request body as it is, salt included, and doesn't
-apply the `meta`'s.
+In tokens mode, a `cache_salt` in a request body is sent with that call. A call
+without one gets the `cache_salt` in its trajectory's `meta`, so the engine's
+prefix cache is keyed on it whether or not the harness forwards any body
+fields. Text mode forwards the request body as it is, salt included, and
+doesn't apply the `meta`'s.
 
 ## The record
 

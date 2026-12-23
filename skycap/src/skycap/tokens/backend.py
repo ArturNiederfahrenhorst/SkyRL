@@ -317,9 +317,9 @@ class TokensBackend:
             prompt_ids=planned.prompt_ids,
             sampling=sampling,
             model=model,
-            # The salt the trajectory was created with, which needs no cooperation from the harness. A request
-            # body's `cache_salt` is ignored: the trajectory's owner decides how its calls share the prefix cache.
-            cache_salt=trajectory.meta.get("cache_salt"),
+            # A request body's `cache_salt` wins; otherwise the salt the trajectory was created with, which covers
+            # harnesses that forward no body fields.
+            cache_salt=chat.body.get("cache_salt") or trajectory.meta.get("cache_salt"),
             sampling_mask=self.sampling_mask,
             routes_from=routes_from,
             features=features,

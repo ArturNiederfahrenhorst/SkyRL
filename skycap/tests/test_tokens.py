@@ -195,13 +195,13 @@ async def test_a_continued_conversation_extends_the_previous_tokens() -> None:
 
 @pytest.mark.parametrize(
     "meta_salt, body_salt, sent",
-    [(None, None, None), ("v7", None, "v7"), ("v7", "own", "v7"), (None, "own", None)],
-    ids=["none", "the trajectory's", "the harness's is ignored", "only the harness's is ignored"],
+    [(None, None, None), ("v7", None, "v7"), ("v7", "own", "own"), (None, "own", "own")],
+    ids=["none", "the trajectory's", "the request's wins", "only the request's"],
 )
-async def test_each_call_is_salted_with_its_trajectorys_salt_only(
+async def test_each_call_is_salted_with_its_requests_salt_else_its_trajectorys(
     meta_salt: str | None, body_salt: str | None, sent: str | None
 ) -> None:
-    """An installed agent forwards no body fields, so the salt comes with the trajectory."""
+    """A request's salt wins; an installed agent forwards no body fields, so its salt comes with the trajectory."""
     async with token_stack() as stack:
         created = await stack.create(None if meta_salt is None else {"cache_salt": meta_salt})
         extra = {} if body_salt is None else {"extra_body": {"cache_salt": body_salt}}
