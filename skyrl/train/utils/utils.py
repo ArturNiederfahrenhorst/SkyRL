@@ -1222,6 +1222,9 @@ _FORWARDED_ENV_VARS = (
     "RAY_CGRAPH_get_timeout",
     "PYTORCH_CUDA_ALLOC_CONF",
     "NCCL_NET_PLUGIN",
+    # Workaround for libfabric before 2.6.0amzn1.0 on EFA completing same-host GPU reads early
+    # (issue 2850); read by every process that creates a NIXL agent (trainer ranks, vLLM workers).
+    "FI_EFA_ENABLE_SHM_TRANSFER",
     # Ray sets OMP_NUM_THREADS=num_cpus (1 per policy actor) unless the runtime env has it,
     # which leaves the CPU-offloaded optimizer step single-threaded.
     "OMP_NUM_THREADS",
@@ -1290,12 +1293,6 @@ def prepare_runtime_environment(cfg: SkyRLTrainConfig) -> dict[str, str]:
     """
     # TODO(sumanthrh): introduce a debug mode and add debugging flags like `CUDA_LAUNCH_BLOCKING` here
     env_vars = {}
-
-    # libfabric before 2.6.0amzn1.0 completes a same-host GPU read early, and a sharded_rdt engine then loads wrong
-    # weights (issue 2850). FI_EFA_ENABLE_SHM_TRANSFER=0 is the workaround. libfabric reads it in each process that
-    # creates a NIXL agent (the trainer ranks and the vLLM workers), so forward the driver's value to them.
-    if os.environ.get("FI_EFA_ENABLE_SHM_TRANSFER"):
-        env_vars["FI_EFA_ENABLE_SHM_TRANSFER"] = os.environ["FI_EFA_ENABLE_SHM_TRANSFER"]
 
     # NOTE (erictang000): This should no longer be required since this has been removed in vllm
     # and fixed in NCCL (https://github.com/vllm-project/vllm/pull/24141, https://github.com/NVIDIA/nccl/issues/1234), but empirically seeing OOMs for
