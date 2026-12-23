@@ -36,6 +36,7 @@ Notes:
 - Set `mlp_chunks_for_training=1`. The Flash scripts' 64 deadlocks `glm_moe_dsa` under EP.
 - MXFP8 training is ~1.6x slower than bf16 at TP8/EP64.
 - Trained text-only (`language_model_only=true`).
+- On B200, `dsa_kernel_backend=tilelang` needs a CUDA 13.3 or newer `nvcc`: compiled by CUDA 13.0's, megatron-core's TileLang SparseMLA kernel returns wrong values for some shapes. The recipes set `CUDA_HOME=/usr/local/cuda-13.3`, which the SkyRL Megatron image provides, and the Megatron worker logs a warning when an older `nvcc` would be used.
 
 ## GLM-5.3-Flash
 

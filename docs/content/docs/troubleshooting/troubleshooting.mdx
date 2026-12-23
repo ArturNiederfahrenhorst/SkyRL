@@ -87,6 +87,10 @@ inference engine are separate processes with separate allocators:
 
 See [`TrainerConfig.use_expandable_segments`](/docs/api-ref/skyrl/config) for details.
 
+## Warning `dsa_kernel_backend='tilelang' on Blackwell compiles its kernels with ...`
+
+Compiled by an `nvcc` older than CUDA 13.3, megatron-core's TileLang SparseMLA kernel returns wrong values for some shapes on B200. The run continues. Set `CUDA_HOME` to a CUDA 13.3 or newer toolkit (`/usr/local/cuda-13.3` in the SkyRL Megatron image), then delete TileLang's kernel cache (`~/.tilelang/cache`, or `TILELANG_CACHE_DIR`): the cache does not record which `nvcc` built a kernel and would keep serving the old ones.
+
 ## Memory leaks during training with code that uses `multiprocessing`
 
 One of the most common issues during training is unexplained memory leaks that lead to CPU RAM OOMs. The root cause can be varied, but typically you can get to the problematic piece of code by just inspecting memory usage: 

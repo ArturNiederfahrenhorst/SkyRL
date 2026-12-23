@@ -1,7 +1,9 @@
 import dataclasses
 import functools
 import os
+import re
 import shutil
+import subprocess
 import time
 from collections import defaultdict
 from datetime import timedelta
@@ -57,6 +59,7 @@ from skyrl.backends.skyrl_train.distributed.megatron.packing_utils import (
 )
 from skyrl.backends.skyrl_train.distributed.megatron.quantization_utils import (
     fp8_exclude_recipe,
+    is_blackwell_or_newer,
     is_fp8_enabled,
     reject_stage_local_layer_patterns,
     resolve_auto_fp8_recipe,
@@ -199,6 +202,41 @@ _UNSUPPORTED_RECOMPUTE_MODULES = {
     # megatron-core's DSv4HybridAttention (DeepSeek-V4 / V4.1) asserts checkpoint_core_attention is off.
     "dsv4_hybrid": {"core_attn"},
 }
+
+
+# megatron-core's TileLang SparseMLA kernel returns wrong values for some shapes on B200 when CUDA 13.0's nvcc
+# compiles it; CUDA 13.3's compiles it correctly (https://github.com/skyrl-project/SkyRL/pull/2840).
+BLACKWELL_MIN_NVCC_RELEASE = (13, 3)
+
+
+def nvcc_release(cuda_home: str) -> tuple[int, int] | None:
+    """The CUDA release ``<cuda_home>/bin/nvcc`` reports as ``(major, minor)``, or None without a working nvcc."""
+    try:
+        result = subprocess.run([os.path.join(cuda_home, "bin", "nvcc"), "--version"], capture_output=True, text=True)
+    except OSError:
+        return None
+    match = re.search(r"release (\d+)\.(\d+)", result.stdout)
+    return (int(match.group(1)), int(match.group(2))) if match else None
+
+
+def warn_blackwell_tilelang_dsa_toolkit(provider) -> None:
+    """Warn when Blackwell would compile megatron-core's TileLang SparseMLA kernel with too old a CUDA toolkit."""
+    if getattr(provider, "dsa_kernel_backend", None) != "tilelang" or not is_blackwell_or_newer():
+        return
+    # The toolkit TileLang resolved, whether from CUDA_HOME or from its own fallbacks.
+    from tilelang import env as tilelang_env
+
+    release = nvcc_release(tilelang_env.CUDA_HOME)
+    if release is None or release >= BLACKWELL_MIN_NVCC_RELEASE:
+        return
+    minimum = ".".join(map(str, BLACKWELL_MIN_NVCC_RELEASE))
+    logger.warning(
+        f"dsa_kernel_backend='tilelang' on Blackwell compiles its kernels with {tilelang_env.CUDA_HOME!r} "
+        f"(nvcc {release[0]}.{release[1]}). Compiled by an nvcc older than CUDA {minimum}, megatron-core's TileLang "
+        f"SparseMLA kernel returns wrong values for some shapes on Blackwell. Set CUDA_HOME to a CUDA {minimum} or "
+        f"newer toolkit (/usr/local/cuda-13.3 in the SkyRL Megatron image), then delete TileLang's kernel cache "
+        f"(~/.tilelang/cache, or TILELANG_CACHE_DIR), which would otherwise keep serving the old kernels."
+    )
 
 
 def drop_unsupported_recompute_modules(provider) -> None:
@@ -853,6 +891,8 @@ class MegatronWorker:
         # Delete along with the patch module once the megatron-core pin includes
         # NVIDIA/Megatron-LM#6793.
         patch_dsa_index_share()
+
+        warn_blackwell_tilelang_dsa_toolkit(self.provider)
 
         # Give the Qwen3-VL ViT the language model's attention backend; megatron-core
         # now asserts NVTE_* attention env vars agree across all models in a process.

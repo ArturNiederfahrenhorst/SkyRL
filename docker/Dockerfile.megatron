@@ -37,6 +37,17 @@ RUN sudo apt-get update && sudo apt-get install -y --allow-change-held-packages 
     libnccl2=2.28.9-1+cuda13.0 \
     && sudo apt-get clean && sudo rm -rf /var/lib/apt/lists/*
 
+# A CUDA 13.3 compiler (nvcc, its headers, cccl, cudart) under /usr/local/cuda-13.3, next to the base image's 13.0.
+# On Blackwell, CUDA 13.0's nvcc compiles megatron-core's TileLang SparseMLA kernel into one that returns wrong
+# values for some shapes; 13.3's does not. The GLM recipes point CUDA_HOME at /usr/local/cuda-13.3 for that reason.
+# Installing it repoints the `cuda` and `cuda-13` alternatives, which PATH, LD_LIBRARY_PATH and the ldconfig cache go
+# through; setting both back keeps the base image's 13.0 toolkit and runtime libraries the default.
+RUN sudo apt-get update && sudo apt-get install -y cuda-minimal-build-13-3 \
+    && sudo update-alternatives --set cuda /usr/local/cuda-13.0 \
+    && sudo update-alternatives --set cuda-13 /usr/local/cuda-13.0 \
+    && sudo ldconfig \
+    && sudo apt-get clean && sudo rm -rf /var/lib/apt/lists/*
+
 # ---------- cuDNN ----------
 # torch and Transformer Engine load cuDNN only from the nvidia-cudnn-cu13 wheel in the project env. A second
 # cuDNN that the dynamic loader can find (LD_LIBRARY_PATH, CUDNN_PATH or the ldconfig cache) gets loaded next
