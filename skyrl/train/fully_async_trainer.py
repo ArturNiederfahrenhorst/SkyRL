@@ -363,12 +363,9 @@ def fully_async_step_counts(num_prompts, mini_batch_size, trainer_cfg):
 
 class FullyAsyncRayPPOTrainer(RayPPOTrainer):
 
-    # The threads that run the trainer's blocking calls (see `_run_blocking`); created on first use.
-    # The trainer stays off the event loop's default executor because agents that run in this process share
-    # it: some, like Tmax's Vanillux2 harness, make each blocking LLM call through `asyncio.to_thread`, so
-    # the pool can fill with calls waiting on the inference engines. While the engines are paused (for a
-    # weight sync, or before the step in the partial-rollout trainer) those calls can't return, and a
-    # trainer call queued behind them would wait for their request timeout.
+    # The threads that run the trainer's blocking calls (see `_run_blocking`); created on first use. In-process
+    # Harbor agents such as Vanillux2 run blocking LLM calls on the loop's default executor, and those calls wait
+    # while the engines are paused.
     _trainer_executor: Optional[ThreadPoolExecutor] = None
 
     def __init__(self, *args, **kwargs):
@@ -440,10 +437,9 @@ class FullyAsyncRayPPOTrainer(RayPPOTrainer):
     def _run_blocking(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> "asyncio.Future[Any]":
         """Run ``fn(*args, **kwargs)`` on the trainer's own threads with the caller's context variables.
 
-        Like ``asyncio.to_thread``, but not on the event loop's default executor, which code sharing the
-        loop can fill: in-process Harbor agents run their blocking LLM calls there, and those return only
-        once the engines resume. The context is copied because ``deadline.ray_get`` reads the step deadline
-        from it. The weight sync runs on its own thread instead (``WorkerDispatch``).
+        Like ``asyncio.to_thread``, but on ``_trainer_executor`` instead of the loop's default executor. The
+        context is copied because ``deadline.ray_get`` reads the step deadline from it. The weight sync runs on
+        its own thread instead (``WorkerDispatch``).
         """
         if self._trainer_executor is None:
             self._trainer_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="skyrl-trainer")
