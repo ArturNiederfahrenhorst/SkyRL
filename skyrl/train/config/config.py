@@ -1206,7 +1206,7 @@ class DPPOConfig(BaseConfig):
     ratio_cap: Optional[float] = None
     """Cap on the importance weight ``π/μ`` of tokens inside the trust region; ``None`` leaves it uncapped.
     With a cap ``c`` the loss is ``-A · min(r, c).detach() · log π``. Must be at least 1. See
-    https://docs.skyrl.ai/docs/algorithms/off_policy_correction#dppo-ratio-cap."""
+    https://docs.skyrl.ai/docs/algorithms/off_policy_correction#dppo-loss-and-ratio-cap."""
 
     def __post_init__(self):
         if self.dppo_type not in ["binary_tv", "binary_kl"]:
