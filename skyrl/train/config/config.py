@@ -258,7 +258,10 @@ class OptimizerConfig(BaseConfig):
     """Number of mini-batch steps to warmup the optimizer."""
     scheduler: str = "constant_with_warmup"
     """Learning rate scheduler. Intended to align with ``transformers.SchedulerType``:
-    https://huggingface.co/docs/transformers/main/en/main_classes/optimizer_schedules#transformers.SchedulerType"""
+    https://huggingface.co/docs/transformers/main/en/main_classes/optimizer_schedules#transformers.SchedulerType
+
+    The Megatron backend runs it on Megatron-Core's ``OptimizerParamScheduler`` and supports
+    ``constant_with_warmup`` and ``cosine``. ``cosine`` decays to 0 over the run's training steps after the warmup."""
 
 
 @dataclass
@@ -502,6 +505,10 @@ class MegatronOptimizerOffloadToDiskConfig(BaseConfig):
 
 @dataclass
 class MegatronLoraConfig(BaseConfig):
+    """Megatron LoRA settings. LoRA keeps the base model as loaded, MoE routing included: the expert
+    bias that DeepSeek-style routers move for load balancing (``e_score_correction_bias``) is frozen
+    too, with either ``merge_lora`` setting."""
+
     lora_type: str = "lora"
     """``"lora"`` or ``"canonical_lora"``.
     See https://docs.nvidia.com/nemo/megatron-bridge/0.2.0/apidocs/bridge/bridge.peft.lora.html"""
@@ -834,8 +841,11 @@ class MegatronConfig(BaseConfig):
     supports resharding along the data-parallel dimension. See
     https://github.com/NVIDIA/Megatron-LM/blob/core_v0.16.0/megatron/core/optimizer/distrib_optimizer.py"""
     freeze_moe_router: bool = False
-    """If True, freeze MoE router parameters so they are not updated during training. No-op on
-    non-MoE models."""
+    """If True, keep MoE routing fixed during training: the router weights get no gradient, and the
+    expert bias that DeepSeek-style routers use for load balancing (``e_score_correction_bias``) is
+    not updated after each step. Raises with quantile balancing in its ``micro_batch`` estimation
+    scope, whose routing bias Megatron updates regardless. No-op on non-MoE models. With LoRA the
+    expert bias is frozen whether or not this is set."""
     freeze_dsa_indexer: bool = False
     """If True, freeze the dynamic-sparse-attention indexer parameters. The indexer emits top-k
     *indices*, which are not differentiable. With auxiliary indexer loss disabled, these parameters
@@ -867,6 +877,8 @@ class MegatronConfig(BaseConfig):
     async_dist_ckpt_save: bool = False
     """Write the torch_dist checkpoint from a background process so training resumes
     immediately; the pending write is finalized at the next checkpoint and at shutdown.
+    ``latest_ckpt_global_step.txt`` only advances to a checkpoint once its write is finalized,
+    so a crash mid-write resumes from the previous checkpoint.
     The on-disk format is identical to a synchronous save. Only the sharded
     model/optimizer state is async -- the rank-0 HF config/tokenizer write stays inline.
     Falls back to synchronous for cloud paths."""
@@ -1451,6 +1463,10 @@ class FullyAsyncConfig(BaseConfig):
     """Wall-clock seconds generation stays paused to stand in for the (skipped) weight broadcast.
     0.0 = pause then immediately resume."""
 
+    overlap_model_startup: bool = True
+    """Start training models while managed inference servers warm up on separate GPUs.
+    Disable for custom trainer factories that own model initialization or use a custom optimizer schedule."""
+
 
 # ---------------------------------------------------------------------------
 # Sampling / Chat Template
@@ -1659,6 +1675,15 @@ class InferenceEngineConfig(BaseConfig):
     Used together with ``trainer.policy.megatron_config.moe_enable_routing_replay``."""
     enable_return_sample_support_set: bool = False
     """Return the bounded sampler support used to renormalize rollout logprobs."""
+    candidate_top_k: Optional[int] = None
+    """Capture each response position's top ``candidate_top_k`` tokens instead of the sampler's support.
+    Requires a width greater than 1 and an untruncated sampler (``sampling_params.top_k=-1``, ``top_p=1.0``,
+    ``min_p=0.0``). Rows are the plain top-k, so the sampled token may be outside its row. Member logprobs are
+    the sampler's processed ones, which are the policy's own at temperature 1. ``None`` records the sampler's
+    own support, bounded by ``sampling_params.top_k``, for sample-support replay."""
+    enable_return_sample_support_logprobs: bool = False
+    """Also return each captured member's sampler logprob. Requires ``enable_return_sample_support_set``.
+    Score centering turns it on regardless."""
     max_num_batched_tokens: int = 8192
     """vLLM continuous-batching parameter: maximum number of tokens to pack into a batch."""
     enforce_eager: bool = False
@@ -2096,6 +2121,13 @@ class TrainerConfig(BaseConfig):
     masks and sharding. Sample-support replay is not supported. Triton backends
     require CUDA + triton and fall back to ``"torch"`` when unavailable.
     Ignored unless ``fused_lm_head_logprob`` is true."""
+    fused_lm_head_block_sparse_forward_only: bool = False
+    """Also run forward-only log-prob passes (old/ref policy, Tinker ``forward``)
+    block-sparse under ``"triton_block_sparse"``. Off by default: forward-only
+    passes stay dense so every position gets a real log-prob. When on, positions
+    with ``loss_mask == 0`` return 0.0, which is safe for SkyRL's trainer (its
+    consumers mask by ``loss_mask``) but not for API callers reading every
+    position. Ignored for other backends."""
 
     grafana_annotations: GrafanaAnnotationsConfig = field(default_factory=GrafanaAnnotationsConfig)
     """Optional Grafana run annotation publishing, disabled by default."""
@@ -2408,13 +2440,41 @@ class SkyRLTrainConfig(BaseConfig):
                 raise ValueError(reason)
             algorithm.enable_score_centering = reason is None
 
+        if (
+            self.generator.inference_engine.enable_return_sample_support_logprobs
+            and not self.generator.inference_engine.enable_return_sample_support_set
+        ):
+            raise ValueError(
+                "generator.inference_engine.enable_return_sample_support_logprobs requires "
+                "enable_return_sample_support_set"
+            )
+
         # Eval requests opt out of capture and do not use these constraints.
         if self.generator.inference_engine.enable_return_sample_support_set:
             sampling_params = self.generator.sampling_params
             if sampling_params.temperature <= 0:
                 raise ValueError("sample-support capture requires generator.sampling_params.temperature > 0")
-            if sampling_params.top_k <= 1:
+            # An explicit candidate_top_k sets the width; otherwise the support is the sampler's own.
+            candidate_top_k = self.generator.inference_engine.candidate_top_k
+            if sampling_params.top_k <= 1 and candidate_top_k is None:
                 raise ValueError("sample-support capture requires generator.sampling_params.top_k > 1")
+            if candidate_top_k is not None and candidate_top_k <= 1:
+                raise ValueError(
+                    f"generator.inference_engine.candidate_top_k must be greater than 1, got {candidate_top_k}"
+                )
+            if candidate_top_k is not None and self.trainer.algorithm.enable_sample_support_replay:
+                raise ValueError(
+                    "sample-support replay renormalizes over the sampler's own support; unset candidate_top_k"
+                )
+            # A truncated sampler would mask candidates to -inf and renormalize the rest, so the rows would no
+            # longer be the policy's top-k.
+            if candidate_top_k is not None and (
+                sampling_params.top_k > 0 or sampling_params.top_p < 1.0 or sampling_params.min_p > 0.0
+            ):
+                raise ValueError(
+                    "generator.inference_engine.candidate_top_k needs an untruncated sampler: set "
+                    "generator.sampling_params.top_k=-1, top_p=1.0 and min_p=0.0"
+                )
             if sampling_params.repetition_penalty != 1.0:
                 raise ValueError("sample-support capture requires repetition_penalty=1.0")
             if sampling_params.additional_kwargs:
