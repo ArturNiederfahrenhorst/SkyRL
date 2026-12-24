@@ -23,12 +23,15 @@ A subclass changes how generation and training share the GPUs through these hook
 """
 
 import asyncio
+import contextvars
+import functools
 import inspect
 import os
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
-from typing import Any, Iterable, List, Optional, Set, Tuple
+from typing import Any, Callable, Iterable, List, Optional, Set, Tuple
 
 import torch
 from loguru import logger
@@ -340,6 +343,9 @@ class _AsyncDataloader:
 
 class FullyAsyncRayPPOTrainer(RayPPOTrainer):
 
+    # The threads that run the trainer's blocking calls; created on first use.
+    _trainer_executor: Optional[ThreadPoolExecutor] = None
+
     def __init__(self, *args, **kwargs):
         # Extract cfg before base init so we can initialize async-specific knobs used by our overrides.
         cfg = kwargs.get("cfg", args[0] if len(args) > 0 else None)
@@ -402,6 +408,21 @@ class FullyAsyncRayPPOTrainer(RayPPOTrainer):
         # Async-specific states
         self.async_train_dataloader = _AsyncDataloader(self.train_dataloader, self.mini_batch_size)
         self._staleness_manager = self._build_admission_controller()
+
+    def _run_blocking(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> "asyncio.Future[Any]":
+        """Run ``fn(*args, **kwargs)`` on the trainer's own threads with the caller's context variables.
+
+        Like ``asyncio.to_thread``, but not on the event loop's default executor, which code sharing the
+        loop can fill: in-process Harbor agents run their blocking LLM calls there, and those return only
+        once the engines resume. The context is copied because ``deadline.ray_get`` reads the step deadline
+        from it. The weight sync runs on its own thread instead (``WorkerDispatch``).
+        """
+        if self._trainer_executor is None:
+            self._trainer_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="skyrl-trainer")
+        context = contextvars.copy_context()
+        return asyncio.get_running_loop().run_in_executor(
+            self._trainer_executor, functools.partial(context.run, fn, *args, **kwargs)
+        )
 
     # ------------------------------------------------------------------
     # Hooks. The module docstring lists them. The defaults are the fully-async behavior.
@@ -505,13 +526,13 @@ class FullyAsyncRayPPOTrainer(RayPPOTrainer):
         if force_save or ckpt_interval_save:
             async with self._step_deadline():
                 with self._phase_gauge.timed_phase("save_checkpoints", self.all_timings):
-                    ckpt_path = await asyncio.to_thread(self.save_checkpoints)
+                    ckpt_path = await self._run_blocking(self.save_checkpoints)
             self._fire("on_save", ckpt_path=ckpt_path)
         if self.cfg.trainer.hf_save_interval > 0:
             if is_epoch_end or self.global_step % self.cfg.trainer.hf_save_interval == 0:
                 async with self._step_deadline():
                     with self._phase_gauge.timed_phase("save_hf_model", self.all_timings):
-                        await asyncio.to_thread(self.save_models)
+                        await self._run_blocking(self.save_models)
 
     # ------------------------------------------------------------------
     # The training loop.
@@ -685,11 +706,11 @@ class FullyAsyncRayPPOTrainer(RayPPOTrainer):
                             # we break before reaching it.
                             if self.cfg.trainer.ckpt_interval > 0:
                                 with self._phase_gauge.timed_phase("save_checkpoints", self.all_timings):
-                                    ckpt_path = await asyncio.to_thread(self.save_checkpoints)
+                                    ckpt_path = await self._run_blocking(self.save_checkpoints)
                                 self._fire("on_save", ckpt_path=ckpt_path)
                             if self.cfg.trainer.hf_save_interval > 0:
                                 with self._phase_gauge.timed_phase("save_hf_model", self.all_timings):
-                                    await asyncio.to_thread(self.save_models)
+                                    await self._run_blocking(self.save_models)
                             break
 
                         self._fire("on_step_start")
@@ -708,7 +729,7 @@ class FullyAsyncRayPPOTrainer(RayPPOTrainer):
 
                         # 2. Post-process the generated groups, aggregating to a single GeneratorOutput, and convert to training format.
                         with self._phase_gauge.timed_phase("convert_to_training_input", self.all_timings):
-                            training_input = await asyncio.to_thread(
+                            training_input = await self._run_blocking(
                                 self.convert_generation_group_mini_batch_to_training_input,
                                 cur_generation_group_mini_batch,
                                 cur_dropped_groups,
@@ -816,7 +837,7 @@ class FullyAsyncRayPPOTrainer(RayPPOTrainer):
                 # 9. Per-epoch epilogue.
                 if self.cfg.trainer.update_ref_every_epoch and self.ref_model is not None:
                     with Timer("update_ref_with_policy", self.all_timings):
-                        await asyncio.to_thread(self.update_ref_with_policy)
+                        await self._run_blocking(self.update_ref_with_policy)
 
                 # Cancel generator tasks for this epoch
                 for t in generator_tasks:
@@ -862,13 +883,13 @@ class FullyAsyncRayPPOTrainer(RayPPOTrainer):
         if self.cfg.trainer.ckpt_interval > 0:
             async with self._step_deadline():
                 with self._phase_gauge.timed_phase("save_checkpoints", self.all_timings):
-                    ckpt_path = await asyncio.to_thread(self.save_checkpoints)
+                    ckpt_path = await self._run_blocking(self.save_checkpoints)
                     logger.info("Saved final checkpoint.")
             self._fire("on_save", ckpt_path=ckpt_path)
         if self.cfg.trainer.hf_save_interval > 0:
             async with self._step_deadline():
                 with self._phase_gauge.timed_phase("save_hf_model", self.all_timings):
-                    await asyncio.to_thread(self.save_models)
+                    await self._run_blocking(self.save_models)
                     logger.info("Saved final model.")
 
         # Drain any in-flight async checkpoint write before teardown. Unconditional:
@@ -1027,7 +1048,7 @@ class FullyAsyncRayPPOTrainer(RayPPOTrainer):
         # TODO(Charlie): share this code with the one-step-off async trainer.
         # inference and calculate values, log probs, rewards, kl divergence
         with Timer("fwd_logprobs_values_reward", self.all_timings):
-            training_input = await asyncio.to_thread(self.fwd_logprobs_values_reward, training_input)
+            training_input = await self._run_blocking(self.fwd_logprobs_values_reward, training_input)
 
         # calculate kl divergence and create experiences
         if self.cfg.trainer.algorithm.use_kl_in_reward:
@@ -1049,8 +1070,8 @@ class FullyAsyncRayPPOTrainer(RayPPOTrainer):
 
         # train policy/critic model
         with Timer("train_critic_and_policy", self.all_timings):
-            status = await asyncio.to_thread(self.train_critic_and_policy, training_input)
-        self.all_metrics.update(await asyncio.to_thread(self.policy_mfu_metrics, training_input))
+            status = await self._run_blocking(self.train_critic_and_policy, training_input)
+        self.all_metrics.update(await self._run_blocking(self.policy_mfu_metrics, training_input))
 
         return status
 
