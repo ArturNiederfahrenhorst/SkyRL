@@ -343,7 +343,12 @@ class _AsyncDataloader:
 
 class FullyAsyncRayPPOTrainer(RayPPOTrainer):
 
-    # The threads that run the trainer's blocking calls; created on first use.
+    # The threads that run the trainer's blocking calls (see `_run_blocking`); created on first use.
+    # The trainer stays off the event loop's default executor because agents that run in this process share
+    # it: some, like Tmax's Vanillux2 harness, make each blocking LLM call through `asyncio.to_thread`, so
+    # the pool can fill with calls waiting on the inference engines. While the engines are paused (for a
+    # weight sync, or before the step in the partial-rollout trainer) those calls can't return, and a
+    # trainer call queued behind them would wait for their request timeout.
     _trainer_executor: Optional[ThreadPoolExecutor] = None
 
     def __init__(self, *args, **kwargs):
