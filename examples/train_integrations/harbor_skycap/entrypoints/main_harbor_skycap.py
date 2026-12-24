@@ -121,6 +121,8 @@ class SkycapConfig:
     (default): whenever ``skycap.exposure`` is set, so routes reachable from outside the cluster can't be written to
     by whoever learns a URL."""
     """How agents inside remote sandboxes reach the servers."""
+    # TODO: remove check_first_batch, with the generator's first-batch check, in a follow-up PR: users can spot an
+    # empty first batch in the logs.
     check_first_batch: bool = True
     """Stop the run early if the first training batch has nothing to train, which usually means the agents
     can't reach skycap (a remote sandbox without ``skycap.exposure``, a tunnel that didn't come up) or the

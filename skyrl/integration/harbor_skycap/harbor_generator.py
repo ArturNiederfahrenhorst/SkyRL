@@ -240,6 +240,7 @@ class HarborSkycapGenerator(GeneratorInterface):
         output["rollout_metrics"].update(trial_metrics(attempts))
         return output
 
+    # TODO: remove the first-batch check (skycap.check_first_batch) in a follow-up PR.
     def _join_first_batch(self, count: int) -> bool:
         """Whether a train call starting now is part of the first batch, which then counts its ``count`` trajectories."""
         if not self._check_first_batch:
