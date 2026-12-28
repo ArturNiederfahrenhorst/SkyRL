@@ -126,37 +126,6 @@ def created_server_seeds(launcher_doubles, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "ie_cfg_kwargs, cli_args_extra, expected_offsets",
-    [
-        pytest.param(dict(num_engines=3), {}, [0, 1, 2], id="one_server_per_engine"),
-        pytest.param(dict(num_engines=2, data_parallel_size=2), {}, [0, 2], id="data_parallel"),
-        pytest.param(
-            dict(num_engines=3, num_prefill=1, enable_pd=True),
-            {"kv_transfer_config": PD_KV_TRANSFER_CONFIG},
-            [0, 1, 2],
-            id="prefill_decode",
-        ),
-        pytest.param(
-            dict(num_engines=4, num_prefill=2, data_parallel_size=2, enable_pd=True),
-            {"kv_transfer_config": PD_KV_TRANSFER_CONFIG},
-            [0, 2, 4, 6],
-            id="prefill_decode_data_parallel",
-        ),
-    ],
-)
-def test_create_inference_servers_assigns_each_group_a_seed_range(
-    launcher_doubles, ie_cfg_kwargs, cli_args_extra, expected_offsets
-):
-    # Node i of the deployment is server_offset + server_idx inside group `seed_offset`.
-    ie_cfg = InferenceEngineConfig(**ie_cfg_kwargs)
-    cli_args = Namespace(tensor_parallel_size=1, pipeline_parallel_size=1, seed=42, **cli_args_extra)
-
-    create_inference_servers(ie_cfg, cli_args, log_path="/tmp/logs")
-
-    assert [g.kwargs["seed_offset"] for g in FakeServerGroup.instances] == expected_offsets
-
-
-@pytest.mark.parametrize(
     "seed, ie_cfg_kwargs, cli_args_extra, expected_server_seeds",
     [
         pytest.param(None, dict(num_engines=2), {}, [None, None], id="no_seed"),

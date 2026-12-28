@@ -208,9 +208,10 @@ class ServerGroup:
             # Each server samples with its own seed; a shared seed makes servers return identical samples for
             # the same prompt. The caller keeps its Namespace unchanged.
             cli_args = self._cli_args
-            if getattr(cli_args, "seed", None) is not None:
-                cli_args = copy.copy(cli_args)
-                cli_args.seed = server_seed(self._cli_args.seed, self._seed_offset + server_idx)
+            base_seed = getattr(self._cli_args, "seed", None)
+            if base_seed is not None:
+                cli_args = copy.copy(self._cli_args)
+                cli_args.seed = server_seed(base_seed, self._seed_offset + server_idx)
             actor = ServerActorClass.remote(
                 cli_args,
                 self._start_port + server_idx * SERVER_PORT_STRIDE,

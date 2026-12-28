@@ -32,6 +32,7 @@ PROMPT = "Write a short story about a lighthouse keeper who finds a message in a
 @pytest.mark.vllm
 def test_engines_sample_differently_for_the_same_prompt(ray_init_fixture):
     cfg = SkyRLTrainConfig()
+    cfg.trainer.seed = 42  # shared by every server before the fix
     cfg.trainer.policy.model.path = MODEL
     cfg.trainer.critic.model.path = ""
     cfg.trainer.placement.colocate_all = False
@@ -39,15 +40,14 @@ def test_engines_sample_differently_for_the_same_prompt(ray_init_fixture):
     cfg.generator.inference_engine.tensor_parallel_size = 1
     cfg.generator.inference_engine.run_engines_locally = True
 
-    engines = InferenceEngineState.create(
+    with InferenceEngineState.create(
         cfg=cfg,
         use_local=True,
         backend="vllm",
         model=MODEL,
         gpu_memory_utilization=0.5,
         engine_init_kwargs={"max_model_len": 1024, "enforce_eager": True},
-    )
-    try:
+    ) as engines:
         assert len(engines.client.server_urls) == NUM_ENGINES
         samples = {url: [] for url in engines.client.server_urls}
         # Sequential, alternating requests: the k-th request is the same on every engine.
@@ -60,8 +60,6 @@ def test_engines_sample_differently_for_the_same_prompt(ray_init_fixture):
                 )
                 assert response.status_code == HTTPStatus.OK, response.text
                 samples[url].append(response.json()["choices"][0]["text"])
-    finally:
-        engines.close()
 
     first, second = samples.values()
     for url, texts in samples.items():

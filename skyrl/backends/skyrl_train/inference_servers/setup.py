@@ -76,6 +76,9 @@ def create_inference_servers(
     :class:`ServerGroup` per engine (each with ``data_parallel_size``
     servers).  When ``enable_pd=True``, prefill and decode groups are
     created separately and the router is configured for PD disaggregation.
+    Each server is seeded with ``server_seed(cli_args.seed, index)``, where
+    ``index`` is its position in the deployment: engine groups in order, or
+    prefill groups followed by decode groups when ``enable_pd`` is set.
 
     Args:
         ie_cfg: Inference engine config.
