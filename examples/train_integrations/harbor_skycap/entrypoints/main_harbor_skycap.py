@@ -122,15 +122,6 @@ class SkycapConfig:
     (default): whenever ``skycap.exposure`` is set, so routes reachable from outside the cluster can't be written to
     by whoever learns a URL."""
     """How agents inside remote sandboxes reach the servers."""
-    # TODO: remove check_first_batch, with the generator's first-batch check, in a follow-up PR: users can spot an
-    # empty first batch in the logs.
-    check_first_batch: bool = True
-    """Stop the run early if the first training batch has nothing to train, which usually means the agents
-    can't reach skycap (a remote sandbox without ``skycap.exposure``, a tunnel that didn't come up) or the
-    path rule keeps no rows. The first batch is ``trainer.train_batch_size`` x ``generator.n_samples_per_prompt``
-    trajectories, wherever they come from, so with fully-async training one failing task doesn't stop the run.
-    Later batches aren't checked. Set ``false`` for an agent that never calls the model, such as Harbor's
-    ``oracle``."""
 
 
 @dataclass
@@ -223,14 +214,6 @@ class HarborSkycapExp(HarborExp):
             train_paths=cfg.skycap.train_paths,
             records=self.records,
             include_images=cfg.skycap.include_images,
-            check_first_batch=cfg.skycap.check_first_batch,
-            # The fully-async trainer generates a batch one group per call. The synchronous one generates it in one
-            # call, which may be smaller when the batch is trimmed to split evenly across data-parallel ranks.
-            first_batch_size=(
-                cfg.trainer.train_batch_size * cfg.generator.n_samples_per_prompt
-                if cfg.trainer.fully_async.enabled
-                else None
-            ),
         )
         return self.generator
 

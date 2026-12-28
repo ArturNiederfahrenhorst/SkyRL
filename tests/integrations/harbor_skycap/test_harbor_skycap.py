@@ -175,9 +175,7 @@ async def generator(skycap):
     """Makes generators against the test's skycap, and closes each one's pool when the test ends."""
     made = []
 
-    def make(
-        train_paths: str = "all", check_first_batch: bool = True, first_batch_size: int | None = None, **cfg
-    ) -> HarborSkycapGenerator:
+    def make(train_paths: str = "all", **cfg) -> HarborSkycapGenerator:
         made.append(
             HarborSkycapGenerator(
                 generator_cfg(**cfg),
@@ -185,8 +183,6 @@ async def generator(skycap):
                 [skycap.url],
                 SimpleNamespace(weight_version=7),
                 train_paths=train_paths,
-                check_first_batch=check_first_batch,
-                first_batch_size=first_batch_size,
             )
         )
         return made[-1]
@@ -376,7 +372,7 @@ async def test_a_custom_rule_by_import_path_picks_the_rows_and_is_recorded(skyca
 
 @pytest.mark.asyncio
 async def test_a_failing_path_rule_masks_the_trial_without_running_it_again(skycap, trials, generator) -> None:
-    out = await generator(train_paths=BROKEN, check_first_batch=False).generate(batch("linear"), disable_tqdm=True)
+    out = await generator(train_paths=BROKEN).generate(batch("linear"), disable_tqdm=True)
 
     assert out["loss_masks"] == [[0]] and out["stop_reasons"] == ["error"]
     assert len(trials.configs) == 1
@@ -388,7 +384,7 @@ async def test_a_failing_path_rule_masks_the_trial_without_running_it_again(skyc
 
 @pytest.mark.asyncio
 async def test_a_crashing_trial_is_finished_with_the_configured_rule(skycap, trials, generator) -> None:
-    await generator(train_paths="final", check_first_batch=False).generate(batch("crash"), disable_tqdm=True)
+    await generator(train_paths="final").generate(batch("crash"), disable_tqdm=True)
 
     ids = list(record.list_ids(skycap.server.record_dir))
     assert len(ids) == harbor_generator.MAX_NUM_RETRIES_PER_TRIAL
@@ -488,7 +484,7 @@ async def test_an_agent_that_exits_on_skycaps_context_length_error_is_a_context_
 
 @pytest.mark.asyncio
 async def test_a_crashing_trial_is_retried_on_a_fresh_trajectory_then_masked(skycap, trials, generator) -> None:
-    out = await generator(check_first_batch=False).generate(batch("crash"), disable_tqdm=True)
+    out = await generator().generate(batch("crash"), disable_tqdm=True)
 
     assert out["loss_masks"] == [[0]] and out["stop_reasons"] == ["error"]
     urls = [config["agent"]["kwargs"]["api_base"] for config in trials.configs]
@@ -538,87 +534,6 @@ async def test_a_trial_with_no_captured_tokens_is_retried_then_masked_not_reward
     assert metrics["generate/harbor/environment_setup_time_mean"] == pytest.approx(SETUP)
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "batches, size, check, stops",
-    [
-        ([("silent",)], None, True, 1),
-        ([("silent",)], None, False, None),
-        ([("silent", "linear")], None, True, None),
-        ([("linear",), ("silent",)], None, True, None),
-        ([("eval:silent",), ("linear",)], None, True, None),
-        # The fully-async trainer generates one group per call: the check spans the batch's calls.
-        ([("silent",), ("silent",)], 2, True, 2),
-        ([("silent",), ("linear",), ("silent",)], 2, True, None),
-    ],
-    ids=[
-        "nothing trains",
-        "check off",
-        "one trajectory trains",
-        "a later batch",
-        "eval doesn't count",
-        "no group of the batch trains",
-        "one group of the batch trains",
-    ],
-)
-async def test_a_first_batch_with_nothing_to_train_stops_the_run(
-    skycap, trials, generator, batches, size, check, stops
-):
-    gen = generator(check_first_batch=check, first_batch_size=size)
-
-    def generate(scripts):
-        phase, _, script = scripts[0].rpartition(":")
-        return gen.generate(batch(script, *scripts[1:], phase=phase or "train"), disable_tqdm=True)
-
-    *earlier, last = batches
-    for scripts in earlier:
-        await generate(scripts)
-    if stops:
-        message = rf"first batch \({stops}\).*~/trials.*skycap\.check_first_batch=false"
-        with pytest.raises(RuntimeError, match=message):
-            await generate(last)
-    else:
-        out = await generate(last)
-        assert len(out["trajectory_ids"]) == len(last)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("first_trains", [True, False], ids=["first group trains", "first group fails too"])
-async def test_the_first_batch_is_the_groups_that_start_first_not_those_that_finish_first(
-    monkeypatch, generator, first_trains
-):
-    """Under fully-async a group whose trials all fail returns first: it must not stand in for the first batch."""
-    from skyrl.integration.harbor_skycap import harbor_generator
-
-    gen = generator(first_batch_size=1)
-    release = asyncio.Event()
-
-    async def trial(prompt, trajectory_id, *_args):
-        if trajectory_id.instance_id == "first":
-            await release.wait()
-            return SimpleNamespace(samples=[object()] if first_trains else [])
-        return SimpleNamespace(samples=[])  # a broken task: fails at once
-
-    monkeypatch.setattr(gen, "_trial", trial)
-    monkeypatch.setattr(harbor_generator, "compose", lambda *args, **kwargs: {"rollout_metrics": {}})
-
-    def call(instance_id):
-        return gen.generate(
-            {"prompts": [[{"role": "user", "content": "q"}]], "trajectory_ids": [TrajectoryID(instance_id, 0)]},
-            disable_tqdm=True,
-        )
-
-    first = asyncio.create_task(call("first"))
-    await asyncio.sleep(0)
-    await call("later")  # finishes first, with nothing to train, and doesn't trip the check
-    release.set()
-    if first_trains:
-        await first
-    else:
-        with pytest.raises(RuntimeError, match=r"first batch \(1\)"):
-            await first
-
-
 def test_a_batch_with_nothing_to_train_still_carries_padded_support() -> None:
     outcome = TrialOutcome(trajectory_id=TrajectoryID("a", 0), stop_reason="error")
 
@@ -645,7 +560,7 @@ async def test_with_r3_a_failed_group_concatenates_with_routed_ones(generator, r
     has no routes of its own, and gets one dummy route per row, shaped as the others'."""
     # The mock engine returns sampler support too, so say so: a failed group then carries padded support.
     engine = SimpleNamespace(**vars(R3), enable_return_sample_support_set=True)
-    gen = generator(inference_engine=engine, check_first_batch=False)
+    gen = generator(inference_engine=engine)
     routed = await gen.generate(batch("linear"), disable_tqdm=True)
     failed = await gen.generate(batch("crash"), disable_tqdm=True)
     assert failed["rollout_expert_indices"] is None and not any(any(mask) for mask in failed["loss_masks"])
@@ -686,7 +601,7 @@ async def test_with_r3_a_masked_instance_gets_distinct_dummy_routes(generator, t
 @pytest.mark.asyncio
 async def test_with_r3_a_trial_without_routes_is_retried_then_masked(generator, router, trials) -> None:
     router.routes = False
-    out = await generator(inference_engine=R3, check_first_batch=False).generate(batch("linear"), disable_tqdm=True)
+    out = await generator(inference_engine=R3).generate(batch("linear"), disable_tqdm=True)
 
     assert out["loss_masks"] == [[0]] and out["stop_reasons"] == ["error"]
     assert len(trials.configs) == harbor_generator.MAX_NUM_RETRIES_PER_TRIAL
@@ -765,7 +680,6 @@ def test_the_flag_picks_the_trainer_and_both_keep_skycaps_wiring(monkeypatch, fu
     cfg = main_harbor_skycap.HarborSkycapConfig()
     cfg.trainer.logger = "wandb"
     cfg.trainer.fully_async.enabled = fully_async
-    cfg.trainer.train_batch_size, cfg.generator.n_samples_per_prompt = 8, 32
     exp = object.__new__(main_harbor_skycap.HarborSkycapExp)
     exp.cfg = cfg
 
@@ -781,9 +695,6 @@ def test_the_flag_picks_the_trainer_and_both_keep_skycaps_wiring(monkeypatch, fu
     assert type(trainer) is (async_cls if fully_async else sync_cls)
     (callback,) = trainer.callbacks
     assert isinstance(callback, SkycapRecordIndex) and callback.fully_async is fully_async
-    # Under async the first-batch check covers a training batch's trajectories, however many calls they arrive in;
-    # the synchronous trainer's first call is its first batch, trimmed or not.
-    assert generator.first_batch_size == (8 * 32 if fully_async else None)
 
 
 def test_fully_async_refuses_images_a_failed_group_cannot_carry(monkeypatch) -> None:

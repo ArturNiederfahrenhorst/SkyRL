@@ -90,13 +90,8 @@ environment (`OPENAI_API_BASE` and `HOSTED_VLLM_API_BASE` for LiteLLM agents suc
 as mini-swe-agent, `OPENAI_BASE_URL` for Codex, and placeholder keys);
 Terminus-2 keeps the server's own URL. A quick tunnel takes at most 200 calls in
 flight, and a call whose reply hasn't started after about 125 s fails, so use
-`external_host` for many agents or long replies.
-
-If not one trajectory of the run's first batch has anything to train, the
-generator stops the run instead of taking zero-gradient steps. Each trial's
-`exception.txt` and agent logs under
-`harbor_trial_config.trials_dir` say why. `skycap.check_first_batch=false`
-skips the check, e.g. for an agent that never calls the model.
+`external_host` for many agents or long replies. A trial's `exception.txt` and
+agent logs under `harbor_trial_config.trials_dir` say why it failed.
 
 ## Fully-async training
 
@@ -135,9 +130,6 @@ scored the same and keeps sampling until a batch is full.
   reuses prefix blocks computed under an older version than its start. The KV of a trajectory's
   earlier turns is kept across a weight sync unless
   `trainer.fully_async.clear_kv_cache_on_weight_sync=true`.
-- **`skycap.check_first_batch`** checks the first `train_batch_size` groups to start, not the
-  first call, so one task that fails for its own reasons doesn't stop the run. It waits for all of
-  them: groups that fail fast finish first and would otherwise stand in for the batch.
 - **The W&B record index** lists in each step the groups that step trained or
   dropped, whichever step generated them.
 
