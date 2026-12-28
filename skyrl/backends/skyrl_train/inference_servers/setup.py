@@ -135,6 +135,7 @@ def create_inference_servers(
             ServerGroup(
                 cli_args=copy.deepcopy(prefill_cli_args),
                 num_servers=ie_cfg.data_parallel_size,
+                seed_offset=i * servers_per_group,
                 start_port=start_port + i * servers_per_group * SERVER_PORT_STRIDE,
                 placement_group=prefill_pg,
                 placement_group_bundle_offset=i * gpus_per_server * servers_per_group,
@@ -157,6 +158,7 @@ def create_inference_servers(
             ServerGroup(
                 cli_args=copy.deepcopy(decode_cli_args),
                 num_servers=ie_cfg.data_parallel_size,
+                seed_offset=(num_prefill + i) * servers_per_group,
                 start_port=start_port + (num_prefill + i) * servers_per_group * SERVER_PORT_STRIDE,
                 placement_group=decode_pg,
                 placement_group_bundle_offset=decode_bundle_offset + i * gpus_per_server * servers_per_group,
@@ -227,19 +229,11 @@ def create_inference_servers(
             get_ray_pg_ready_with_timeout(raw_pg, timeout=SKYRL_RAY_PG_TIMEOUT_IN_S)
             placement_group = ResolvedPlacementGroup(raw_pg)
 
-        def group_cli_args(i: int) -> Namespace:
-            # Engine group i's servers get seeds from seed + i * data_parallel_size on (ServerGroup adds the
-            # server's index in its group), so no two engines share a seed and draw the same samples.
-            if getattr(cli_args, "seed", None) is None or i == 0:
-                return cli_args
-            args = copy.copy(cli_args)
-            args.seed = cli_args.seed + i * ie_cfg.data_parallel_size
-            return args
-
         server_groups = [
             ServerGroup(
-                cli_args=group_cli_args(i),
+                cli_args=cli_args,
                 num_servers=ie_cfg.data_parallel_size,
+                seed_offset=i * ie_cfg.data_parallel_size,
                 placement_group=placement_group,
                 start_port=start_port + i * ie_cfg.data_parallel_size * SERVER_PORT_STRIDE,
                 enable_dp=ie_cfg.data_parallel_size > 1,
