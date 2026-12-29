@@ -22,7 +22,9 @@ with a failed rollout is masked whole, and so is one where at least
 timed-out rollouts mask only themselves. With ``train_timeouts`` a timed-out
 rollout masks nothing and trains at reward 0, as does one whose verifier timed
 out. A trial that hit the context limit trains with its reward unless overlong
-filtering is on.
+filtering is on. In eval (``mask_groups=False``) there is no group baseline to
+protect, so a trial that timed out or failed scores 0 on its own and the other
+trials of its instance keep their rewards.
 
 With ``include_images``, each row carries its path's ``pixel_values`` and ``image_grid_thw``, its images in
 placeholder order. A row without images (a masked rollout's placeholder) carries zero-row tensors, as the
@@ -135,6 +137,7 @@ def compose(
     outcomes: List[TrialOutcome],
     *,
     overlong_filtering: bool,
+    mask_groups: bool = True,
     timeout_mask_instance_fraction: float = TIMEOUT_MASK_INSTANCE_FRACTION,
     train_timeouts: bool = False,
     top_k: int = -1,
@@ -144,6 +147,8 @@ def compose(
 ) -> GeneratorOutput:
     """``top_k`` bounds sampler-support rows, as SkyRL's own capture does.
 
+    ``mask_groups`` applies ``harbor/masking.py``'s rule (the module docstring above); eval turns it off and
+    scores each failed trial 0 alone.
     ``timeout_mask_instance_fraction`` and ``train_timeouts`` are the ``generator`` settings of the same names.
     ``sample_support`` says the engine returns sampler support, so a batch with nothing to train
     still carries (empty) support rows, as every other batch will. ``routed_experts`` says the same
@@ -152,6 +157,7 @@ def compose(
     masked, masking_counts = mask_failed_trials(
         [(o.trajectory_id.instance_id, o.stop_reason) for o in outcomes],
         timeout_mask_instance_fraction,
+        mask_groups=mask_groups,
         train_timeouts=train_timeouts,
     )
 
@@ -198,7 +204,7 @@ def compose(
             out["response_ids"].append(row.response)
             out["rewards"].append(0.0 if is_masked else outcome.reward)
             out["loss_masks"].append(row.loss_mask)
-            out["stop_reasons"].append("error" if is_masked else outcome.stop_reason)
+            out["stop_reasons"].append("error" if is_masked and mask_groups else outcome.stop_reason)
             out["rollout_logprobs"].append(row.logprobs)
             out["trajectory_ids"].append(outcome.trajectory_id)
             out["is_last_step"].append(last)
@@ -284,7 +290,8 @@ def _rollout_routes(groups: List[List[_Row]], real: List[_Row]) -> Optional[List
         raise ValueError(f"{missing} of {len(real)} trained paths have no routed experts")
     shaped = next((row.routes for row in real if row.routes is not None), None)
     if shaped is None:
-        # Nothing trains, and no shape to pad the rest with: this step replays nothing.
+        # Nothing trains, and no shape to pad the rest with: this call replays nothing. Concatenated with calls
+        # that do (the fully-async trainer generates a group per call), its rows get dummy routes there.
         return None
     # A row without routes gets one route of distinct experts, as the trainer's own padding does
     # (``replay_padding_row``): Megatron's dispatcher needs ``tokens * topk`` distinct slots.
@@ -306,8 +313,12 @@ def _metrics(
             [o.reward for o in trained],
             trajectory_completion_times=None if any(t is None for t in times) else times,
         )
-        num_turns = sum(len(s.targets) for o in trained for s in o.samples)
-        metrics["generate/skycap/avg_num_turns"] = num_turns / len(trained)
+        # Turns per trial: the model replies on its paths (each sample's ``targets``). A context_length trial
+        # whose loss masks overlong filtering zeroed is still in ``trained``, so its replies count too.
+        num_turns = [sum(len(s.targets) for s in o.samples) for o in trained]
+        metrics["generate/skycap/avg_num_turns"] = sum(num_turns) / len(trained)
+        metrics["generate/skycap/max_num_turns"] = max(num_turns)
+        metrics["generate/skycap/min_num_turns"] = min(num_turns)
         metrics["generate/skycap/avg_num_paths"] = sum(len(o.samples) for o in trained) / len(trained)
         metrics["generate/skycap/trajectories_context_length_exceeded"] = sum(
             o.stop_reason == "context_length" for o in trained
