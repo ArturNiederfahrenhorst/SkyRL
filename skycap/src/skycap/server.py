@@ -524,12 +524,11 @@ class CaptureServer:
         comment every ``KEEPALIVE_SECONDS`` while the turn samples, then the reply the buffered path would send.
 
         A token-mode turn is sampled whole before it is answered, so a long one sent nothing for minutes, and
-        whatever sat between skycap and the client gave up first: a Cloudflare quick tunnel fails a response
-        that hasn't started within ~125 s, a client's stream idle timeout ends the call. The call itself runs
-        as before, through the trajectory's replay cache, so a retry still gets its reply. A call that ends
-        within ``EARLY_AFTER_SECONDS`` (a refusal) is answered as on the buffered path, with its own status; after
-        that the status is sent before the call has an outcome, so a failure arrives in the stream
-        (``Dialect.failed_stream``).
+        whatever sat between skycap and the client gave up first, e.g. a Cloudflare quick tunnel fails a
+        response that hasn't started within ~125 s. The call itself runs as before, through the trajectory's
+        replay cache, so a retry still gets its reply. A call that ends within ``EARLY_AFTER_SECONDS`` (a
+        refusal) is answered as on the buffered path, with its own status; after that the status is sent before
+        the call has an outcome, so a failure arrives in the stream (``Dialect.failed_stream``).
         """
         reply = asyncio.ensure_future(
             trajectory.replay.call(request.headers, raw, lambda: self._start(trajectory, request, chat, raw))

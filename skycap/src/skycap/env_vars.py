@@ -63,8 +63,7 @@ SKYCAP_STREAM_KEEPALIVE_SECONDS = float(os.environ.get("SKYCAP_STREAM_KEEPALIVE_
 Seconds between the SSE comments a streamed Responses call is sent while its turn is sampled.
 
 token mode samples a whole turn before it answers, so without them a long turn sends nothing for
-minutes: a Cloudflare quick tunnel fails a response that hasn't started within ~125 s (524), and a
-client's stream idle timeout can end the call.
+minutes, and a Cloudflare quick tunnel fails a response that hasn't started within ~125 s (524).
 
 Default: 15 seconds.
 """

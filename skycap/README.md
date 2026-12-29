@@ -113,11 +113,10 @@ Token mode samples a whole turn before it answers. A streamed Responses call is
 answered at once anyway: its headers and an SSE comment go out immediately, then
 a comment every `SKYCAP_STREAM_KEEPALIVE_SECONDS` (15) while the turn samples,
 then the reply's events. A long turn would otherwise send nothing for minutes,
-and whatever sits in between gives up first: a quick tunnel's 524, a client's
-stream idle timeout. The status is sent before the call has an outcome, so a
-failure arrives as a `response.failed` event. A retry still gets the original
-reply. Chat Completions streams are unchanged: one body, sent once the turn is
-sampled.
+and whatever sits in between can give up first, such as a quick tunnel (524).
+The status is sent before the call has an outcome, so a failure arrives as a
+`response.failed` event. A retry still gets the original reply. Chat Completions
+streams are unchanged: one body, sent once the turn is sampled.
 
 A reply cut off at its token limit goes back as the API defines it,
 `status: "incomplete"` with reason `max_output_tokens`, and is recorded with
