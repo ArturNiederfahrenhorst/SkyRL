@@ -46,3 +46,10 @@ jobs:
         uses: astral-sh/setup-uv@v6
       - name: Test
         run: uv run --isolated --extra skyrl-train --extra harbor --extra skycap --extra dev pytest tests/integrations
+      # The Tmax recipe's agent subclasses Tmax's harness, which is not a SkyRL dependency.
+      - name: Test the Tmax agent
+        run: >
+          uv run --isolated --frozen --extra skyrl-train --extra harbor --extra skycap --extra dev
+          --with "git+https://github.com/hamishivi/tmax@2c7f55e0e879cb16a21fe8cd6edbd08a976e43d3"
+          --with "harbor[daytona,modal]==0.14.0"
+          pytest tests/integrations/harbor_skycap/test_tmax_agent.py

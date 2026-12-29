@@ -35,6 +35,9 @@ remote sandboxes reach skycap ([below](#agents-inside-remote-sandboxes)).
 skycap renders every prompt, so `generator.chat_template_kwargs` (e.g.
 `generator.chat_template_kwargs.reasoning_effort=0.9`) goes to its renderer.
 
+[`tmax/`](tmax) is a complete recipe: Tmax's terminal tasks with Tmax's own
+harness. It reproduces Tmax's 4B result on Terminal-Bench 2.0.
+
 ### Eval
 
 With `data.val_data` set and `trainer.eval_interval > 0`, SkyRL's eval runs its
