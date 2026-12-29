@@ -183,7 +183,10 @@ class HarborSkycapGenerator(GeneratorInterface):
         self._template = deepcopy(harbor_cfg)
         agent = self._template.setdefault("agent", {})
         if agent_class(agent) is Codex:
-            raise ValueError("harbor_trial_config.agent.name=codex can't sample through skycap: use SkycapCodex.")
+            raise ValueError(
+                "harbor_trial_config.agent.name=codex can't sample through skycap: use SkycapCodex "
+                "(agent.name=null, agent.import_path=skyrl.integration.harbor_skycap.codex:SkycapCodex)."
+            )
         self._in_sandbox = runs_in_sandbox(agent)
         self._warned_unexposed = False
         if self._in_sandbox:

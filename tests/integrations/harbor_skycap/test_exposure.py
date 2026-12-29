@@ -71,7 +71,7 @@ def exposed(router, tmp_path):
     service.stop()
 
 
-SKYCAP_CODEX = "examples.train_integrations.harbor_skycap.codex:SkycapCodex"
+SKYCAP_CODEX = "skyrl.integration.harbor_skycap.codex:SkycapCodex"
 
 
 def agent_cfg(name: str | None, import_path: str | None = None) -> dict:

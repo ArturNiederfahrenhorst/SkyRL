@@ -15,10 +15,8 @@ pytest.importorskip("harbor")
 
 from harbor.agents.installed.codex import Codex  # noqa: E402
 
-from examples.train_integrations.harbor_skycap import (
-    codex as codex_module,  # noqa: E402
-)
-from examples.train_integrations.harbor_skycap.codex import (  # noqa: E402
+from skyrl.integration.harbor_skycap import codex as codex_module  # noqa: E402
+from skyrl.integration.harbor_skycap.codex import (  # noqa: E402
     AGENTS_MD_PATH,
     CATALOG_PATH,
     CODEX_VERSION,

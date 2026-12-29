@@ -171,8 +171,10 @@ scored the same and keeps sampling until a batch is full.
 
 Harbor's `codex` agent runs Codex with its defaults, which skycap can't serve
 (the WebSocket transport, tools that aren't functions, unmarked retries), so the
-generator refuses it. [`SkycapCodex`](codex.py) runs Codex through a provider of
-its own at the trajectory's URL: function tools only, no retries, no WebSocket.
+generator refuses it.
+[`SkycapCodex`](../../../skyrl/integration/harbor_skycap/codex.py) runs Codex
+through a provider of its own at the trajectory's URL: function tools only, no
+retries, no WebSocket.
 skycap answers its Responses calls with parsed replies whatever
 `skycap.use_raw_content` says, since that API carries reasoning as items of its
 own. Codex calls the model from its sandbox, so it needs an exposure (above).
@@ -181,7 +183,7 @@ name before an import path:
 
 ```bash
   harbor_trial_config.agent.name=null \
-  harbor_trial_config.agent.import_path=examples.train_integrations.harbor_skycap.codex:SkycapCodex \
+  harbor_trial_config.agent.import_path=skyrl.integration.harbor_skycap.codex:SkycapCodex \
   harbor_trial_config.agent.kwargs.context_window=<the engine's max_model_len> \
   skycap.exposure.type=cloudflare
 ```

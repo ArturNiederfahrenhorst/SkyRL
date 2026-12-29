@@ -171,7 +171,7 @@ case "$AGENT" in
     [[ "$GENERATOR" == skycap ]] || { echo "AGENT=codex needs GENERATOR=skycap" >&2; exit 1; }
     ARM_ARGS+=(
       harbor_trial_config.agent.name=null
-      harbor_trial_config.agent.import_path=examples.train_integrations.harbor_skycap.codex:SkycapCodex
+      harbor_trial_config.agent.import_path=skyrl.integration.harbor_skycap.codex:SkycapCodex
       harbor_trial_config.agent.kwargs.context_window="$MAX_MODEL_LEN"
       # How to write a new file with apply_patch, to test the solution and to act through tools: the
       # most common ways Codex's trials fail on CodeContests.
