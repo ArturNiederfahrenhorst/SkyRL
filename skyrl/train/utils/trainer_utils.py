@@ -1,10 +1,21 @@
+import itertools
 import json
 import math
 import os
 from collections import defaultdict
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple, TypedDict, Union
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    Optional,
+    Tuple,
+    TypedDict,
+    Union,
+)
 
 import numpy as np
 import ray
@@ -637,7 +648,7 @@ def filter_generator_output(output: GeneratorOutput, kept_indices: List[int]) ->
 def zero_variance_filter(
     rewards: List[float],
     uids: List[str],
-    loss_masks: Optional[List[List[int]]] = None,
+    num_loss_tokens: Optional[List[int]] = None,
     tol: float = 0.0,
 ) -> List[int]:
     """
@@ -645,20 +656,20 @@ def zero_variance_filter(
 
     A group (trajectories sharing a uid) is dropped only when it has >1 *live* trajectory and their
     reward spread is within ``tol`` (no GRPO signal); groups with <=1 live trajectory are always kept.
-    A trajectory is "live" if ``sum(loss_mask) > 0`` (or all live when ``loss_masks`` is None) -- so
+    A trajectory is "live" if it has loss tokens (or all live when ``num_loss_tokens`` is None) -- so
     trajectories masked upstream don't make a genuine zero-variance group look varied.
 
     Args:
         rewards: List[float]
         uids: List[str]
-        loss_masks: Optional per-trajectory loss masks, used to determine which trajectories are live.
+        num_loss_tokens: Optional per-trajectory ``sum(loss_mask)``, used to determine which trajectories are live.
         tol: Two rewards within this absolute tolerance count as equal. 0.0 reproduces exact
             (``np.std > 0``) behavior; set a small value (e.g. 1e-6) for float (LLM-judge) rewards.
 
     Returns:
         List[int]
     """
-    is_live = [True] * len(rewards) if loss_masks is None else [sum(mask) > 0 for mask in loss_masks]
+    is_live = [True] * len(rewards) if num_loss_tokens is None else [count > 0 for count in num_loss_tokens]
 
     # Group live rewards by UID.
     uid2live_rewards = defaultdict(list)
@@ -970,3 +981,28 @@ def build_dataloader(
         logger.info(f"Validation set size: {len(dataloader)}")
 
     return dataloader
+
+
+_NO_BATCH = object()
+
+
+def restored_pass_batches(dataloader: StatefulDataLoader) -> Optional[Iterator[Any]]:
+    """Open the pass of a dataloader whose state was just restored from a checkpoint.
+
+    Reads one batch ahead to find out whether the pass has any left, so call it only when the
+    batches will be trained on.
+
+    Args:
+        dataloader: A dataloader whose state was loaded with ``load_state_dict`` and that has not
+            been iterated since.
+
+    Returns:
+        An iterator over the batches that were left in the pass when the checkpoint was saved, or
+        ``None`` when none were left, as in a checkpoint saved on the last batch of an epoch. The
+        next iteration of the dataloader then starts a new pass.
+    """
+    batches = iter(dataloader)
+    first = next(batches, _NO_BATCH)
+    if first is _NO_BATCH:
+        return None
+    return itertools.chain([first], batches)

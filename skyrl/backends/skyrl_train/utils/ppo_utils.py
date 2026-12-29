@@ -27,9 +27,12 @@ import torch
 from jaxtyping import Float
 from loguru import logger
 
+from skyrl.backends.skyrl_train.utils.loss_normalization import (
+    MinibatchLossNormalization,
+)
+from skyrl.backends.skyrl_train.utils.numerics import expm1_minus_x
 from skyrl.backends.skyrl_train.utils.off_policy_correction_utils import (
     DPPOTrustRegion,
-    DPPOType,
     MemberWeight,
     RatioBand,
     RatioClamp,
@@ -102,6 +105,10 @@ def compute_approx_kl(
     Compute the approximate KL divergence between two distributions.
     Schulman blog: http://joschu.net/blog/kl-approx.html
 
+    Every estimator starts from the sampled log-ratio ``log_probs - log_probs_base``. Pass the
+    trainer's fp64 log-probs: rounding each to fp32 adds up to half an ulp of ``|log p|`` to the
+    log-ratio, which can erase a small one before any estimator sees it (arXiv 2611.18511, issue 1).
+
     Args:
         log_probs: Log probabilities of the new distribution.
         log_probs_base: Log probabilities of the base distribution.
@@ -120,8 +127,7 @@ def compute_approx_kl(
         kl = log_probs_base - log_probs
         # For numerical stability
         kl = torch.clamp(kl, min=-20, max=20)
-        ratio = torch.exp(kl)
-        kld = (ratio - kl - 1).contiguous()
+        kld = expm1_minus_x(kl).contiguous()
         kld = torch.clamp(kld, min=-10, max=10)
     else:
         raise ValueError(f"Invalid KL estimator type: {kl_estimator_type}")
@@ -571,6 +577,12 @@ def ppo_policy_loss(
     loss_mask: Optional[torch.Tensor] = None,
     rollout_logprobs: Optional[torch.Tensor] = None,
 ) -> Tuple[torch.Tensor, dict[str, float]]:
+    """Compute standard clipped PPO or Dual-Clip PPO policy loss.
+
+    When ``config.policy_loss_type == "dual_clip"``, applies the lower-bound
+    clipping ``config.clip_ratio_c`` for negative advantages as introduced in
+    Dual-Clip PPO (Ye et al., AAAI 2020, https://arxiv.org/abs/1912.09729).
+    """
     assert config.policy_loss_type in ["regular", "dual_clip"], "loss_type must be either 'regular' or 'dual_clip'"
 
     ratio = safe_exp_delta(log_probs - old_log_probs, clip=20.0, out_dtype=log_probs.dtype)
@@ -855,8 +867,7 @@ def score_centering_weight(loss_name: str, loss_config: AlgorithmConfig) -> Memb
     if loss_name == PolicyLossType.CISPO and loss_config.cispo.cispo_anchor == "rollout":
         return RatioClamp.from_clip(loss_config.cispo.cispo_eps_clip_low, loss_config.cispo.cispo_eps_clip_high)
     if loss_name == PolicyLossType.DPPO:
-        dppo = loss_config.dppo
-        return DPPOTrustRegion(DPPOType(dppo.dppo_type), delta_low=dppo.delta_low, delta_high=dppo.delta_high)
+        return DPPOTrustRegion.from_config(loss_config.dppo)
     raise ValueError(
         f"score centering needs a loss weighted relative to the sampler: {PolicyLossType.REINFORCE.value!r}, "
         f"{PolicyLossType.ROLLOUT_IS.value!r}, {PolicyLossType.CISPO.value!r} with cispo_anchor='rollout', or "
@@ -963,6 +974,10 @@ def dppo_policy_loss(
     Section G.2 the authors find Top-K masking provides no significant benefit
     over the simpler binary approximation, so we only implement binary here.
 
+    The loss is the paper's surrogate ``-A · r · mask`` with ``r = π/μ``. With ``dppo.ratio_cap`` set to ``c``
+    it is the reference implementation's truncated form ``-A · min(r, c).detach() · mask · log π``: the same
+    gradient below the cap, ``A · c · ∇log π`` above it.
+
     See: https://arxiv.org/abs/2602.04879
     Reference impl: https://github.com/sail-sg/Stable-RL/blob/main/verl/trainer/ppo/core_algos.py#L1241
 
@@ -974,9 +989,7 @@ def dppo_policy_loss(
     mu_log_probs = rollout_logprobs if rollout_logprobs is not None else old_log_probs
     ratio = sampler_ratio(log_probs - mu_log_probs, out_dtype=log_probs.dtype)
 
-    trust_region = DPPOTrustRegion(
-        DPPOType(config.dppo.dppo_type), delta_low=config.dppo.delta_low, delta_high=config.dppo.delta_high
-    )
+    trust_region = DPPOTrustRegion.from_config(config.dppo)
     with torch.no_grad():
         trainer_log_probs = log_probs.detach()
         keep_positive = trust_region.keep(trainer_log_probs, mu_log_probs, negative_advantage=False)
@@ -984,13 +997,20 @@ def dppo_policy_loss(
         keep = torch.where(advantages > 0, keep_positive, torch.where(advantages < 0, keep_negative, True))
         mask = keep.to(advantages.dtype)
 
-    # Surrogate loss with divergence-based mask
-    loss = -(ratio * advantages * mask)
+    if trust_region.ratio_cap is None:
+        # Surrogate loss with divergence-based mask
+        loss = -(ratio * advantages * mask)
+    else:
+        # Truncated weight on the score, as in the reference implementation
+        loss = -(trust_region.calibrate(ratio.detach()) * advantages * mask * log_probs)
     if score_centering_term is not None:
         loss = loss + advantages * score_centering_term
 
     clip_ratio = masked_mean((mask == 0).float(), loss_mask).mean().detach().item()
     loss_metrics = {"clip_ratio": clip_ratio}
+    if trust_region.ratio_cap is not None:
+        capped = (ratio.detach() > trust_region.ratio_cap) & keep
+        loss_metrics["dppo/ratio_capped_frac"] = masked_mean(capped.float(), loss_mask).mean().detach().item()
 
     # Apply off-policy correction
     loss, loss_mask, off_policy_metrics = apply_off_policy_correction(
@@ -1223,8 +1243,13 @@ def apply_loss_reduction_to_advantages_minibatch(
     micro_batch_size: int,
     max_seq_len: int,
     prompt_boundaries: Optional[List[Tuple[int, int]]] = None,
+    normalization: Optional[MinibatchLossNormalization] = None,
 ) -> torch.Tensor:
     """Scale advantages so that summing produces the desired loss reduction.
+
+    Only trained rows (those with a loss token) and trained prompts count in a mean's denominator.
+    ``advantages`` may be only part of the optimizer step when ``normalization`` describes the
+    whole step, except for "prompt_mean", which counts the prompts in ``prompt_boundaries``.
 
     Args:
         advantages: Advantage tensor of shape (minibatch_size, seq_len).
@@ -1236,16 +1261,21 @@ def apply_loss_reduction_to_advantages_minibatch(
         max_seq_len: Maximum sequence length.
         prompt_boundaries: Mini-batch-relative (start, end) slices grouping the sequences of
             each prompt. Required for "prompt_mean"; ignored otherwise.
+        normalization: The optimizer step's denominators. Defaults to counting this batch.
 
     Returns:
         Scaled advantages tensor.
     """
     batch_size = advantages.shape[0]
+    trained_rows = loss_mask.sum(dim=-1) > 0
+    # A step that trains nothing still scales finitely, so its masked loss stays zero.
+    num_sequences = max(1.0, float(trained_rows.sum()) if normalization is None else normalization.num_sequences)
     normalized_advantages = torch.zeros_like(advantages)
 
     # Option 1: token mean
     if loss_reduction == "token_mean":
-        normalized_advantages = advantages / loss_mask.sum().clamp(min=1)
+        num_loss_tokens = float(loss_mask.sum()) if normalization is None else normalization.num_loss_tokens
+        normalized_advantages = advantages / max(1.0, num_loss_tokens)
 
     # Option 1b: legacy token-mean that normalizes per-microbatch then averages across microbatches.
     elif loss_reduction == "token_mean_legacy":
@@ -1263,11 +1293,11 @@ def apply_loss_reduction_to_advantages_minibatch(
 
     # Option 2: sequence mean
     elif loss_reduction == "sequence_mean":
-        normalized_advantages = advantages / (batch_size * loss_mask.sum(dim=-1, keepdim=True).clamp(min=1))
+        normalized_advantages = advantages / (num_sequences * loss_mask.sum(dim=-1, keepdim=True).clamp(min=1))
 
     # Option 3: Dr. GRPO style loss reduction to avoid length bias by normalizing by a constant
     elif loss_reduction == "seq_mean_token_sum_norm":
-        normalized_advantages = advantages / (batch_size * max_seq_len)
+        normalized_advantages = advantages / (num_sequences * max_seq_len)
 
     # Option 4: Prompt level mean - token mean within each prompt, then average over all prompts.
     # A "prompt" is a group of sequences sharing the same prompt (e.g. the n_samples_per_prompt
@@ -1276,7 +1306,7 @@ def apply_loss_reduction_to_advantages_minibatch(
     elif loss_reduction == "prompt_mean":
         if prompt_boundaries is None:
             raise ValueError("`prompt_mean` loss reduction requires `prompt_boundaries`")
-        num_prompts = len(prompt_boundaries)
+        num_prompts = max(1, sum(bool(trained_rows[p_start:p_end].any()) for p_start, p_end in prompt_boundaries))
         for p_start, p_end in prompt_boundaries:
             prompt_tokens = loss_mask[p_start:p_end].sum().clamp(min=1)
             normalized_advantages[p_start:p_end] = advantages[p_start:p_end] / (num_prompts * prompt_tokens)
