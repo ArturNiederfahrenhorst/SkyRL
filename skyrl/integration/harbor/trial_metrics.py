@@ -111,24 +111,19 @@ def trial_metrics(trials: Sequence[TrialAttempts]) -> Dict[str, Any]:
 
 
 def _tool_use_metrics(uses: List[ToolUse]) -> Dict[str, float]:
-    """Averages over the attempts with a trajectory, masked and failed ones included; the patch counts only
-    when some attempt called ``apply_patch``. Every key carries ``avg``, so ``concatenate_generator_outputs``
-    averages them across generator outputs (fully async training, eval in several batches) instead of summing."""
+    """Averages per attempt with a trajectory, masked and failed ones included. Every key is a per-attempt mean
+    with an ``avg`` word, so ``concatenate_generator_outputs`` averages it across generator outputs (fully async
+    training, eval in several batches) instead of summing it."""
     if not uses:
         return {}
-    metrics = {
+    return {
         f"{PREFIX}/avg_agent_steps": float(np.mean([u.agent_steps for u in uses])),
         f"{PREFIX}/avg_tool_calls": float(np.mean([u.tool_calls for u in uses])),
         # The share of attempts that made no tool call.
         f"{PREFIX}/avg_attempts_without_tool_calls": float(np.mean([u.tool_calls == 0 for u in uses])),
+        f"{PREFIX}/avg_patches_applied": float(np.mean([u.patches_applied for u in uses])),
+        f"{PREFIX}/avg_patches_rejected": float(np.mean([u.patches_rejected for u in uses])),
     }
-    applied = sum(u.patches_applied for u in uses)
-    rejected = sum(u.patches_rejected for u in uses)
-    if applied + rejected:
-        metrics[f"{PREFIX}/avg_patches_applied"] = applied / len(uses)
-        metrics[f"{PREFIX}/avg_patches_rejected"] = rejected / len(uses)
-        metrics[f"{PREFIX}/avg_patch_success_rate"] = applied / (applied + rejected)
-    return metrics
 
 
 def tool_use(trajectory: Mapping[str, Any]) -> ToolUse:

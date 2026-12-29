@@ -146,11 +146,19 @@ def attempt_at(tmp_path, name: str, trajectory: Any) -> TrialAttempts:
                 "avg_attempts_without_tool_calls": 0.5,
                 "avg_patches_applied": 0.5,
                 "avg_patches_rejected": 0.5,
-                "avg_patch_success_rate": 0.5,
             },
         ),
-        # No apply_patch call (Terminus-2): no patch counts at all.
-        ([TERMINUS], {"avg_agent_steps": 1.0, "avg_tool_calls": 1.0, "avg_attempts_without_tool_calls": 0.0}),
+        # No apply_patch call (Terminus-2): the patch averages are zero.
+        (
+            [TERMINUS],
+            {
+                "avg_agent_steps": 1.0,
+                "avg_tool_calls": 1.0,
+                "avg_attempts_without_tool_calls": 0.0,
+                "avg_patches_applied": 0.0,
+                "avg_patches_rejected": 0.0,
+            },
+        ),
         # Nothing readable: no tool metrics.
         ([None], {}),
     ],
