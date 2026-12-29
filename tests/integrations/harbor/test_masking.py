@@ -54,6 +54,22 @@ def test_failed_trials_mask_themselves_or_their_instance(stop_reasons, fraction,
     }
 
 
+@pytest.mark.parametrize("fraction", [0.0, 0.25, 1.0])
+def test_with_train_timeouts_a_timeout_masks_nothing_and_a_failure_still_masks_its_instance(fraction) -> None:
+    trials = [("a", "agent_timeout"), ("a", "agent_timeout"), ("a", "complete"), ("b", "agent_timeout"), ("b", "error")]
+
+    masked, counts = mask_failed_trials(trials, fraction, train_timeouts=True)
+
+    assert masked == [False, False, False, True, True]
+    assert counts == {
+        "num_timeout_trajectories": 3,
+        "num_error_trajectories": 1,
+        "num_masked_instances": 1,
+        "num_instance_with_timeouts_unmasked": 1,
+        "num_traj_masked_individually": 0,
+    }
+
+
 @pytest.mark.parametrize("stop_reasons", [["agent_timeout"] * 2 + ["complete"] * 2, ["error", "agent_timeout"]])
 def test_in_eval_each_failed_trial_is_masked_by_itself(stop_reasons) -> None:
     trials = [("a", stop_reason) for stop_reason in stop_reasons] + [("b", "complete")]

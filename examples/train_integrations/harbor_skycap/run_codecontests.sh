@@ -15,8 +15,7 @@
 # steps and at every epoch end, and exports a merged Hugging Face model at every epoch end. A
 # run's trials, skycap records, checkpoints, exports and logs all land in
 # $OUTPUT_ROOT/$RUN_NAME; launching again with the same RUN_NAME resumes from its latest
-# checkpoint. Known limit with EPOCHS > 1: resuming from a checkpoint taken at an epoch end
-# skips the next epoch, because the trainer restores that epoch's spent data loader.
+# checkpoint.
 #
 #   GENERATOR=skycap|baseline  which integration generates the rollouts (default skycap)
 #   AGENT=terminus-2|codex     the harness (default terminus-2); codex runs SkycapCodex in its sandbox,
@@ -51,6 +50,10 @@
 #   LOGGER=console|wandb       W&B (project harbor-compare, run named after the experiment) by
 #                              default when a key is found, else the console
 #   SANDBOX=daytona|modal      where Harbor runs each trial's sandbox (default daytona)
+#   SANDBOX_CPUS, SANDBOX_MEMORY_MB, SANDBOX_STORAGE_MB   per sandbox (default 1, 1024, 1024), and
+#   AGENT_TIMEOUT_SEC          wall time per trajectory (default 1200, 2400 for AGENT=codex). Harbor
+#                              uses them for every task in place of the task's own values; set one to
+#                              null to use each task's own
 #   STRATEGY=fsdp|megatron     the training backend (default fsdp, megatron for AGENT=codex); megatron takes MEGATRON_TP,
 #                              MEGATRON_PP, MEGATRON_EP (default 1; e.g. 8 for an MoE such as
 #                              Qwen3-30B-A3B on 8 GPUs) and MEGATRON_ETP, and OPTIMIZER_OFFLOAD=1
@@ -74,11 +77,19 @@ cd "$REPO"
 # Knobs
 #-----------------------
 SANDBOX="${SANDBOX:-daytona}"
+SANDBOX_CPUS="${SANDBOX_CPUS:-1}"
+SANDBOX_MEMORY_MB="${SANDBOX_MEMORY_MB:-1024}"
+SANDBOX_STORAGE_MB="${SANDBOX_STORAGE_MB:-1024}"
 DAYTONA_KEY_FILE="${DAYTONA_KEY_FILE:-$HOME/default/daytona.key}"
 MODAL_KEY_FILE="${MODAL_KEY_FILE:-$HOME/default/model_key.key}"
 WANDB_KEY_FILE="${WANDB_KEY_FILE:-$HOME/default/wandb_key.key}"
 GENERATOR="${GENERATOR:-skycap}"
 AGENT="${AGENT:-terminus-2}"
+# Codex's slowest trials on CodeContests run past 1200 s (up to ~1750 s with Qwen3-8B).
+if [[ "$AGENT" == codex ]]; then
+  AGENT_TIMEOUT_SEC="${AGENT_TIMEOUT_SEC:-2400}"
+fi
+AGENT_TIMEOUT_SEC="${AGENT_TIMEOUT_SEC:-1200}"
 MODEL="${MODEL:-Qwen/Qwen3-8B}"
 SERVED_MODEL_NAME="${SERVED_MODEL_NAME:-$(basename "$MODEL")}"
 # Keeps thinking in history, so a multi-turn rollout stays append-only (the sibling recipe's choice).
@@ -162,8 +173,6 @@ case "$AGENT" in
       harbor_trial_config.agent.name=null
       harbor_trial_config.agent.import_path=examples.train_integrations.harbor_skycap.codex:SkycapCodex
       harbor_trial_config.agent.kwargs.context_window="$MAX_MODEL_LEN"
-      # Codex's slowest trials on CodeContests run past the 1200 s default (up to ~1750 s with Qwen3-8B).
-      harbor_trial_config.agent.override_timeout_sec=2400
       # How to write a new file with apply_patch, to test the solution and to act through tools: the
       # most common ways Codex's trials fail on CodeContests.
       harbor_trial_config.agent.kwargs.agents_md="$REPO/examples/train_integrations/harbor_skycap/codecontests_codex_instructions.md"
@@ -350,6 +359,10 @@ uv run --isolated --extra "$STRATEGY" "${EXTRAS[@]}" -m "$ENTRYPOINT" \
   trainer.resume_mode=latest \
   harbor_trial_config.trials_dir="$RUN_DIR/trials" \
   harbor_trial_config.environment.type="$SANDBOX" \
+  harbor_trial_config.environment.override_cpus="$SANDBOX_CPUS" \
+  harbor_trial_config.environment.override_memory_mb="$SANDBOX_MEMORY_MB" \
+  harbor_trial_config.environment.override_storage_mb="$SANDBOX_STORAGE_MB" \
+  harbor_trial_config.agent.override_timeout_sec="$AGENT_TIMEOUT_SEC" \
   harbor_trial_config.agent.kwargs.temperature="$TEMPERATURE" \
   harbor_trial_config.agent.kwargs.model_info.max_input_tokens="$MAX_MODEL_LEN" \
   harbor_trial_config.agent.kwargs.model_info.max_output_tokens="$MAX_MODEL_LEN" \

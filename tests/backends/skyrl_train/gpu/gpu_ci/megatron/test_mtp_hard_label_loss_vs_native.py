@@ -518,10 +518,21 @@ def compare_hard_label_vs_native(
     return out
 
 
-def _build_tiny_mtp_gpt(device, attention_backend=AttnBackend.unfused, num_layers=2, vp_stage=None):
-    """This rank's part of the model (its ``vp_stage`` chunk under VPP) for the current TP / PP / CP / VPP layout."""
+def _build_tiny_mtp_gpt(
+    device,
+    attention_backend=AttnBackend.unfused,
+    num_layers=2,
+    vp_stage=None,
+    mtp_num_layers=1,
+    repeated_mtp=False,
+    **config_kwargs,
+):
+    """This rank's part of the model (its ``vp_stage`` chunk under VPP) for the current TP / PP / CP / VPP layout.
+    ``repeated_mtp`` builds one MTP layer that megatron-core applies ``mtp_num_layers`` times. ``config_kwargs`` add
+    ``TransformerConfig`` fields (e.g. MoE or selective recompute)."""
     tp = mpu.get_tensor_model_parallel_world_size()
     cfg = TransformerConfig(
+        **config_kwargs,
         num_layers=num_layers,
         hidden_size=HIDDEN,
         ffn_hidden_size=256,
@@ -542,7 +553,8 @@ def _build_tiny_mtp_gpt(device, attention_backend=AttnBackend.unfused, num_layer
         # fp32 attention runs on TE's unfused backend (flash / fused need bf16 or fp16), the default here; say
         # so, since megatron-core pins the NVTE_* backend env vars from this field.
         attention_backend=attention_backend,
-        mtp_num_layers=1,
+        mtp_num_layers=mtp_num_layers,
+        mtp_use_repeated_layer=repeated_mtp,
         mtp_loss_scaling_factor=MTP_LOSS_SCALING_FACTOR,
         tensor_model_parallel_size=tp,
         pipeline_model_parallel_size=mpu.get_pipeline_model_parallel_world_size(),
@@ -553,7 +565,7 @@ def _build_tiny_mtp_gpt(device, attention_backend=AttnBackend.unfused, num_layer
         pipeline_dtype=torch.float32,
         variable_seq_lengths=True,
     )
-    layer_spec = get_gpt_layer_with_transformer_engine_spec()
+    layer_spec = get_gpt_layer_with_transformer_engine_spec(cfg.num_moe_experts, cfg.moe_grouped_gemm)
     torch.manual_seed(0)
     model = GPTModel(
         config=cfg,
@@ -649,9 +661,11 @@ def test_mtp_hard_label_loss_matches_process_mtp_loss(parity, layout, head, chun
     # Same per-token CE and loss, in fp32.
     assert r["per_token_ce_max_abs_diff"] < 1e-5, r
     assert r["loss_abs_diff"] < 1e-5 and r["loss_rel_diff"] < 1e-6, r
-    # Same gradient on the MTP layer's own parameters, once Megatron's scale is divided out. At TP>1 the
-    # cross-rank reductions reorder fp32 sums: the worst tensor's max diff reaches ~1.4e-5 (L2 ~2.6e-6).
-    grad_tol = 1e-5 if parity["tp"] == 1 else 5e-5
+    # Same gradient on the MTP layer's own parameters, once Megatron's scale is divided out. The loss is bitwise
+    # equal; the gradient differs by fp32 summation order, which depends on the GPU type and, at TP>1, on the
+    # cross-rank reductions. Worst tensor's max diff seen: 4.2e-5 on H100 (TP=1), 2.9e-4 on L4 (TP=2), with a
+    # global L2 diff of at most 3.5e-5. A wrong mask, target shift or scale moves it by O(1).
+    grad_tol = 1e-3
     assert r["mtp_grad_max_rel_diff"] < grad_tol, r
     assert r["mtp_grad_max_rel_diff_vs_detach"] < grad_tol, r
 

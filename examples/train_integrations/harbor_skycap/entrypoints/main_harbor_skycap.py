@@ -13,6 +13,10 @@ run inside their sandbox (mini-swe-agent, ...) reach it through
         trainer.eval_interval=-1 ...
 
 ``trainer.eval_interval=-1`` turns eval off; to run it, see the README's Eval section.
+
+``trainer.fully_async.enabled=true`` trains with ``FullyAsyncRayPPOTrainer`` instead of the synchronous trainer:
+generation runs on its own GPUs, one group per ``generate`` call, while earlier groups train (README, "Fully-async
+training").
 """
 
 import asyncio
@@ -22,19 +26,21 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 import ray
-import yaml
 from loguru import logger
 from skycap.exposure import load_exposure
 from skycap.paths import BUILTIN_RULES, load_rule
 
+from skyrl.backends.skyrl_train.inference_servers.utils import resolve_policy_model_name
+from skyrl.train.fully_async_trainer import FullyAsyncRayPPOTrainer
+from skyrl.train.trainer import RayPPOTrainer
 from skyrl.train.utils import validate_cfg
 from skyrl.train.utils.utils import initialize_ray
 
 from ...harbor.entrypoints.main_harbor import (
-    HARBOR_DEFAULT_CONFIG,
     HarborExp,
+    HarborGeneratorConfig,
     HarborSkyRLConfig,
-    _deep_merge,
+    load_harbor_trial_config,
 )
 from skyrl.integration.harbor_skycap.harbor_generator import HarborSkycapGenerator
 from skyrl.integration.harbor_skycap.record_index import RecordLog, SkycapRecordIndex
@@ -65,7 +71,8 @@ class SkycapWandbConfig:
     One version per step of the artifact ``skycap-records-<phase>-<run id>``, aliased ``<phase>-step-N`` and
     ``latest``, holding a ``step.json`` (every attempt, trained or superseded, and where its record is) and,
     for records in ``record_mirror``, a reference to each record file. No record bytes are uploaded.
-    Logging runs off the step and fails open."""
+    Under the fully-async trainer a step's version lists the groups that step trained or dropped, whichever
+    step generated them. Logging runs off the step and fails open."""
     phases: List[str] = field(default_factory=lambda: ["train"])
     """The training phases to index: ``train``, ``eval``. Each gets its own artifact."""
 
@@ -102,10 +109,11 @@ class SkycapConfig:
     """Renderers (tokenizer copies) each server renders prompts with in parallel."""
     use_raw_content: bool = True
     """Answer with the completion's own text as ``content``, a thinking model's reasoning inline, as
-    SkyRL's vLLM does (it runs no reasoning parser). Terminus-2 replays ``content``, and LiteLLM's
-    ``hosted_vllm/`` provider strips ``reasoning_content`` from what it sends back; with parsed
-    replies every replayed turn would lose its reasoning, edit history and fork the graph. Chat Completions
-    calls only: Responses calls (Codex's) always get parsed replies, since that API carries reasoning as items
+    SkyRL's vLLM does (it runs no reasoning parser). For a harness that replays ``content`` alone, as
+    Terminus-2 does by default: with parsed replies its replayed turns would lose their reasoning, edit
+    history and fork the graph. ``false`` answers with parsed replies (``reasoning_content``,
+    ``tool_calls``), for a harness that sends those fields back with each turn. Chat Completions calls
+    only: Responses calls (Codex's) always get parsed replies, since that API carries reasoning as items
     of its own."""
     train_paths: str = "all"
     """Which captured paths train (skycap's path rule). ``all``: every root-to-leaf path of a rollout's graph,
@@ -125,17 +133,39 @@ class SkycapConfig:
     (default): whenever ``skycap.exposure`` is set, so routes reachable from outside the cluster can't be written to
     by whoever learns a URL."""
     """How agents inside remote sandboxes reach the servers."""
+    # TODO: remove check_first_batch, with the generator's first-batch check, in a follow-up PR: users can spot an
+    # empty first batch in the logs.
     check_first_batch: bool = True
-    """Stop the run when not one trajectory of the generator's first batch has anything to train: the agents
-    never got a usable reply from skycap (no ``skycap.exposure`` for a remote sandbox, a tunnel that didn't come
-    up, a task without network, an agent that failed before its first call, every call rejected), or the path
-    rule kept no rows. Only the first batch is checked; a later batch that trains nothing is more likely an
-    outage the run recovers from. ``false`` trains on anyway, e.g. for an agent that never calls the model
-    (Harbor's ``oracle``, to debug a verifier)."""
+    """Stop the run early if the first training batch has nothing to train, which usually means the agents
+    can't reach skycap (a remote sandbox without ``skycap.exposure``, a tunnel that didn't come up) or the
+    path rule keeps no rows. The first batch is ``trainer.train_batch_size`` x ``generator.n_samples_per_prompt``
+    trajectories, wherever they come from, so with fully-async training one failing task doesn't stop the run.
+    Later batches aren't checked. Set ``false`` for an agent that never calls the model, such as Harbor's
+    ``oracle``."""
+
+
+@dataclass
+class HarborSkycapGeneratorConfig(HarborGeneratorConfig):
+    """The Harbor generator config, plus how harbor_skycap scores a trial that hit a limit."""
+
+    train_timeouts: bool = False
+    """Train a trial that hit Harbor's agent or verifier timeout at reward 0 (``AgentTimeoutError``,
+    ``VerifierTimeoutError``), instead of masking it. Off (default): an agent timeout is masked, alone or with its
+    instance (``timeout_mask_instance_fraction``), and a verifier timeout masks its instance. On: neither masks
+    anything and ``timeout_mask_instance_fraction`` no longer applies, so the model learns that running out of time
+    is failing. An agent timeout skycap captured nothing usable from still counts as a 0 in its
+    instance and trains nothing."""
+    require_submission: bool = False
+    """Score 0 a trial whose agent reports it never submitted, whatever the verifier says (Harbor grades every
+    trial). The agent reports it as a bool under ``"submitted"`` in the ``metadata`` of the Harbor ``AgentContext``
+    its ``run`` gets, which starts as ``None``: ``context.metadata = {**(context.metadata or {}), "submitted": ...}``.
+    In a multi-step task the last step's report counts. An agent that failed and reported nothing didn't submit; a
+    trial whose agent ran cleanly and reported nothing stops the run. Harbor's own agents don't report it."""
 
 
 @dataclass
 class HarborSkycapConfig(HarborSkyRLConfig):
+    generator: HarborSkycapGeneratorConfig = field(default_factory=HarborSkycapGeneratorConfig)
     skycap: SkycapConfig = field(default_factory=SkycapConfig)
 
 
@@ -151,7 +181,9 @@ def start_skycap(cfg: Any, engine_url: str) -> SkycapServers:
         "upstream_url": engine_url,
         "tokenizer": cfg.skycap.tokenizer or cfg.trainer.policy.model.path,
         "renderer_pool_size": cfg.skycap.renderer_pool_size,
-        "model": ie.served_model_name,
+        # Not the served name when LoRA adapters are synced: under that name the engine answers with the
+        # base model, and no update would ever reach the rollouts.
+        "model": resolve_policy_model_name(cfg),
         "max_model_len": engine_init.get("max_model_len") or cfg.trainer.algorithm.max_seq_len,
         # The trainer computes logprobs with these, so every rollout is sampled with them,
         # whatever the harness asks for.
@@ -251,13 +283,55 @@ class HarborSkycapExp(HarborExp):
             records=self.records,
             include_images=cfg.skycap.include_images,
             check_first_batch=cfg.skycap.check_first_batch,
+            # The fully-async trainer generates a batch one group per call. The synchronous one generates it in one
+            # call, which may be smaller when the batch is trimmed to split evenly across data-parallel ranks.
+            first_batch_size=(
+                cfg.trainer.train_batch_size * cfg.generator.n_samples_per_prompt
+                if cfg.trainer.fully_async.enabled
+                else None
+            ),
         )
         return self.generator
 
-    def get_trainer(self, *args, **kwargs):
-        trainer = super().get_trainer(*args, **kwargs)
+    def get_trainer(
+        self,
+        cfg,
+        tracker,
+        tokenizer,
+        train_dataset,
+        eval_dataset,
+        inference_engine_client,
+        generator,
+        colocate_pg,
+    ) -> RayPPOTrainer:
+        fully_async = cfg.trainer.fully_async.enabled
+        if fully_async and cfg.trainer.placement.colocate_all:
+            # The colocated variant, PartialRolloutRayPPOTrainer, keeps agents waiting through each training step,
+            # past Harbor's agent timeouts; FullyAsyncRayPPOTrainer's own error points at an entrypoint without skycap.
+            raise ValueError(
+                "Fully-async harbor_skycap training runs the inference engines on GPUs of their own: set "
+                "trainer.placement.colocate_all=false with trainer.fully_async.enabled=true."
+            )
+        if fully_async and cfg.skycap.include_images:
+            # Each group is composed alone, and one whose trials all fail carries no images: mixed with groups that
+            # do, the batch fails to concatenate or loses its images. (Routes are padded at concatenation.)
+            raise ValueError(
+                "Fully-async harbor_skycap training doesn't support skycap.include_images yet: set it to false, or "
+                "trainer.fully_async.enabled=false."
+            )
+        trainer_cls = FullyAsyncRayPPOTrainer if fully_async else RayPPOTrainer
+        trainer = trainer_cls(
+            cfg=cfg,
+            tracker=tracker,
+            tokenizer=tokenizer,
+            train_dataset=train_dataset,
+            eval_dataset=eval_dataset,
+            inference_engine_client=inference_engine_client,
+            generator=generator,
+            colocate_pg=colocate_pg,
+        )
         if self.records is not None:
-            trainer.add_callback(SkycapRecordIndex(self.records, self.cfg.skycap.wandb.phases))
+            trainer.add_callback(SkycapRecordIndex(self.records, cfg.skycap.wandb.phases, fully_async=fully_async))
         return trainer
 
     def run(self):
@@ -278,9 +352,7 @@ def skyrl_entrypoint(cfg):
 
 def main() -> None:
     cfg = HarborSkycapConfig.from_cli_overrides(sys.argv[1:])
-    with open(HARBOR_DEFAULT_CONFIG) as f:
-        defaults = yaml.safe_load(f)
-    cfg.harbor_trial_config = _deep_merge(defaults, cfg.harbor_trial_config)
+    cfg.harbor_trial_config = load_harbor_trial_config(cfg.harbor_trial_config)
     validate_cfg(cfg)
     _exposure(cfg)
     _check_eval_sampling(cfg)
