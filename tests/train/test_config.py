@@ -266,6 +266,23 @@ def test_runtime_env_forwards_the_libfabric_shm_workaround(monkeypatch, value):
     assert env_vars.get("FI_EFA_ENABLE_SHM_TRANSFER") == value
 
 
+@pytest.mark.parametrize("value", [None, "0", "1"])
+def test_megatron_runtime_env_forwards_fla_tilelang_only_when_set(monkeypatch, value):
+    """Unset, the Megatron workers get no FLA_TILELANG, so fla picks its GatedDeltaNet backward per GPU (TileLang on
+    Hopper, Triton on Blackwell). A value the user exported reaches them unchanged."""
+    monkeypatch.setattr(train_utils, "peer_access_supported", lambda **_kwargs: True)
+    if value is None:
+        monkeypatch.delenv("FLA_TILELANG", raising=False)
+    else:
+        monkeypatch.setenv("FLA_TILELANG", value)
+    cfg = example_dummy_config()
+    cfg.trainer.strategy = "megatron"
+
+    env_vars = prepare_runtime_environment(cfg)
+
+    assert env_vars.get("FLA_TILELANG") == value
+
+
 def test_runtime_env_forwards_the_wandb_entity(monkeypatch):
     monkeypatch.setattr(train_utils, "peer_access_supported", lambda **_kwargs: True)
     monkeypatch.setenv("WANDB_ENTITY", "my-team")
