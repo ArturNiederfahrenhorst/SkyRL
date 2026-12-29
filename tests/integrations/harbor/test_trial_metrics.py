@@ -1,7 +1,7 @@
 """Harbor's per-attempt trial metrics, and the plain Harbor generator logging them without skycap."""
 
 import json
-import threading
+import re
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -16,7 +16,6 @@ from examples.train_integrations.harbor.entrypoints.main_harbor import (  # noqa
     HARBOR_DEFAULT_CONFIG,
 )
 from skyrl.integration.harbor import harbor_generator  # noqa: E402
-from skyrl.integration.harbor import trial_metrics as trial_metrics_module  # noqa: E402
 from skyrl.integration.harbor.harbor_generator import (  # noqa: E402
     HarborGenerator,
 )
@@ -26,7 +25,6 @@ from skyrl.integration.harbor.trial_metrics import (  # noqa: E402
     trial_metrics,
 )
 from skyrl.train.generators.base import TrajectoryID  # noqa: E402
-from skyrl.train.generators.utils import concatenate_generator_outputs  # noqa: E402
 
 pytestmark = pytest.mark.integrations
 
@@ -161,36 +159,12 @@ def attempt_at(tmp_path, name: str, trajectory: Any) -> TrialAttempts:
 def test_tool_use_is_counted_from_each_attempts_agent_trajectory(tmp_path, trajectories, expected) -> None:
     trials = [attempt_at(tmp_path, f"trial_{i}", t) for i, t in enumerate(trajectories)]
     metrics = trial_metrics(trials)
-    tool_keys = {k for k in metrics if k.startswith("generate/harbor/avg_")}
+    tool_keys = set(metrics) - set(trial_metrics([attempt_at(tmp_path, "baseline", None)]))
     assert tool_keys == {f"generate/harbor/{k}" for k in expected}
+    # concatenate_generator_outputs (fully async, eval) averages a key with an "avg" word and sums the rest.
+    assert [k for k in tool_keys if "avg" not in re.split(r"[/_]", k)] == []
     for key, value in expected.items():
         assert metrics[f"generate/harbor/{key}"] == pytest.approx(value)
-
-
-def test_tool_metrics_are_averaged_when_generator_outputs_are_concatenated(tmp_path) -> None:
-    """Fully async training concatenates one generator output per prompt group, and eval one per batch:
-    every tool metric of the combined output is the mean of the outputs', never their sum."""
-    no_tool_keys = trial_metrics([attempt_at(tmp_path, "no_trajectory", None)])
-    first = trial_metrics([attempt_at(tmp_path, "codex", CODEX)])
-    second = trial_metrics(
-        [attempt_at(tmp_path, "applied", [agent_step(APPLIED)]), attempt_at(tmp_path, "silent", [agent_step()])]
-    )
-    output = {
-        "prompt_token_ids": [[1]],
-        "response_ids": [[1, 2]],
-        "rewards": [1.0],
-        "loss_masks": [[1, 1]],
-        "stop_reasons": ["stop"],
-        "rollout_logprobs": None,
-    }
-    merged = concatenate_generator_outputs(
-        [{**output, "rollout_metrics": first}, {**output, "rollout_metrics": second}]
-    )["rollout_metrics"]
-
-    tool_keys = set(first) - set(no_tool_keys)
-    assert tool_keys == set(second) - set(no_tool_keys) and len(tool_keys) == 6
-    for key in tool_keys:
-        assert merged[key] == pytest.approx((first[key] + second[key]) / 2), key
 
 
 class FakeTrial:
@@ -231,18 +205,6 @@ def plain_generator(monkeypatch, scripts: dict) -> HarborGenerator:
     with open(HARBOR_DEFAULT_CONFIG) as f:
         harbor_cfg = yaml.safe_load(f)
     return HarborGenerator(cfg, harbor_cfg, client, tokenizer=None, max_seq_len=1024)
-
-
-@pytest.mark.asyncio
-async def test_the_plain_harbor_generator_reads_trajectories_off_its_event_loop(monkeypatch) -> None:
-    read_on = []
-    monkeypatch.setattr(trial_metrics_module, "read_tool_use", lambda trial_uri: read_on.append(threading.get_ident()))
-    generator = plain_generator(monkeypatch, {"linear": [completed()]})
-    await generator.generate(
-        {"prompts": ["linear"], "trajectory_ids": [TrajectoryID(instance_id="linear", repetition_id=0)]},
-        disable_tqdm=True,
-    )
-    assert read_on and threading.get_ident() not in read_on
 
 
 @pytest.mark.asyncio

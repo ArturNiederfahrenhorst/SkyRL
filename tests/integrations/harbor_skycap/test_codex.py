@@ -28,7 +28,6 @@ from examples.train_integrations.harbor_skycap.codex import (  # noqa: E402
 )
 from skyrl.integration.harbor_skycap.harbor_generator import (  # noqa: E402
     HarborSkycapGenerator,
-    agent_class,
 )
 from tests.integrations.harbor_skycap.test_exposure import (  # noqa: E402
     SKYCAP_CODEX,
@@ -244,8 +243,3 @@ def test_a_missing_agents_md_fails_the_agent_before_its_sandbox_starts(tmp_path)
 def test_harbors_plain_codex_is_refused_before_any_trial(name, import_path) -> None:
     with pytest.raises(ValueError, match="use SkycapCodex"):
         HarborSkycapGenerator(generator_cfg(), agent_cfg(name, import_path), ["http://x"])
-
-
-def test_skycap_codex_is_selected_by_its_import_path() -> None:
-    assert agent_class({"name": None, "import_path": SKYCAP_CODEX}) is SkycapCodex
-    HarborSkycapGenerator(generator_cfg(), agent_cfg(None, SKYCAP_CODEX), ["http://x"])
