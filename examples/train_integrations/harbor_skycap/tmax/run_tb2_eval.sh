@@ -23,7 +23,7 @@ TOKENIZER=hamishivi/Qwen3.5-4B
 mkdir -p "$EVAL_DIR"
 
 # --language-model-only skips the vision tower, which run_tmax.sh's exports (language_model_only=true) don't hold.
-uv run --isolated --frozen --extra megatron --env-file "$ENV_FILE" vllm serve "$MODEL" \
+uv run --isolated --extra megatron --env-file "$ENV_FILE" vllm serve "$MODEL" \
   --served-model-name policy --tokenizer "$TOKENIZER" --port "$PORT" --data-parallel-size "$NUM_GPUS" \
   --max-model-len 65536 --gpu-memory-utilization 0.9 --language-model-only \
   --enable-auto-tool-choice --tool-call-parser qwen3_xml > "$EVAL_DIR/$EVAL_NAME.vllm.log" 2>&1 &
@@ -36,7 +36,7 @@ done
 
 # The training agent without Tmax's training-only limits: that leaves the published agent, plus the command wrapper
 # that keeps a backgrounded server from blocking the sandbox until the trial times out.
-PYTHONPATH="$PWD" uv run --isolated --frozen --extra harbor --with "git+https://github.com/hamishivi/tmax@$TMAX_COMMIT" \
+PYTHONPATH="$PWD" uv run --isolated --extra harbor --with "git+https://github.com/hamishivi/tmax@$TMAX_COMMIT" \
   --with "harbor[daytona,modal]==0.14.0" --env-file "$ENV_FILE" \
   harbor run -p "$DATA_DIR/tb2" -k 3 -n "$MAX_CONCURRENCY" -e daytona \
   --agent-import-path examples.train_integrations.harbor_skycap.tmax.tmax_agent:TmaxTrainingAgent \

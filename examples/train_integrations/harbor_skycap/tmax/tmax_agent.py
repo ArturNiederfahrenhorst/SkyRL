@@ -1,31 +1,22 @@
 """Vanillux2 with Tmax's training-time command limits, for harbor_skycap.
 
-Tmax's training environment (`open_instruct/environments/swerl_vanillux_sandbox.py:65-114`) runs each bash command
-detached in its own session with stdin from /dev/null, its output in hidden files and a 2 GiB address-space limit,
-and ends the rollout at reward 0 when a command hits its deadline. Vanillux2 as published sends the command through
-Harbor's exec directly, so on Daytona a command that backgrounds a process (`python server.py &`) holds the exec
-open until the agent timeout, and a command timeout only ends that one action.
+`TmaxTrainingAgent` runs commands like Tmax's training environment
+(`open_instruct/environments/swerl_vanillux_sandbox.py:65-114`) and adds the two reports core harbor_skycap reads:
 
-`TmaxTrainingAgent` ports that wrapper and adds the two reports core harbor_skycap reads:
-
-- Each command runs under `_command_script`: `setsid`, stdin /dev/null, output to files under Vanillux2's state dir,
-  `ulimit -v` (`command_memory_limit_kb`, 2 GiB), OpenBLAS/OpenMP/MKL threads capped at the sandbox's CPU quota
-  (`limit_command_threads`; see `_thread_limit_lines`), and a watchdog in the script itself that kills the command's
-  process group at `command_timeout` (TERM, then KILL after 1 s) and returns what the command printed so far, after
-  Tmax's `Command timed out after <n>s.` line on stderr. The deadline is enforced here rather than by the backend
-  because Daytona's `timeout <n> bash -c ...` signals only the outer shell; Harbor's exec timeout is kept as a
-  safety net `_BACKEND_GRACE_SEC` later.
+- Each command runs under `_command_script`: `setsid`, stdin /dev/null and output to files under Vanillux2's state dir,
+  so a backgrounded process (`python server.py &`) doesn't hold Harbor's exec open until the agent timeout;
+  `ulimit -v` (`command_memory_limit_kb`), OpenBLAS/OpenMP/MKL threads capped at the sandbox's CPU quota
+  (`limit_command_threads`), and a watchdog that kills the command's process group at `command_timeout` and returns
+  its output so far after Tmax's `Command timed out after <n>s.` line. The watchdog runs in the script because
+  Daytona's `timeout <n> bash -c ...` signals only the outer shell; Harbor's exec timeout is a safety net
+  `_BACKEND_GRACE_SEC` later.
 - With `end_on_command_timeout` (default), a command timeout ends the run, unsubmitted, as in Tmax's training.
 - `run` reports `context.metadata["submitted"]`: true when the run stopped on the submit marker, in the command
   (Vanillux2's `done` action) or its output. Use with `generator.require_submission=true`.
-- LLM calls go through `litellm.acompletion` instead of Vanillux2's `asyncio.to_thread(litellm.completion)`. Harbor
-  runs every trial on the trainer's event loop, whose default executor has 32 threads: with the published call, at
-  most 32 LLM calls are in flight across all trials, and each weight sync stalls until the vllm-router's 1800 s
-  timeout when it pauses the engines with all 32 threads inside a call. A cancelled trial also closes its request,
-  so vLLM stops generating it.
-- A reply that calls more than one tool keeps all its calls in the history; only the first runs, as in both
-  Vanillux2 and Tmax's training. Vanillux2 also deletes the other calls from the history, which changes the
-  reply's tokens on the next request and splits the trial into two training samples (`_restore_generated_tool_calls`).
+- LLM calls go through `litellm.acompletion` instead of Vanillux2's `asyncio.to_thread(litellm.completion)`, so they
+  don't queue on the event loop's 32-thread default executor, and a cancelled trial closes its request.
+- A reply that calls more than one tool keeps all its calls in the history; only the first runs
+  (`_restore_generated_tool_calls`).
 
 Kwargs (Harbor's `agent.kwargs`): Vanillux2's, plus `end_on_command_timeout: bool = True`,
 `command_memory_limit_kb: int | None = 2097152` (None or 0 disables the limit) and `limit_command_threads: bool = True`.
@@ -64,7 +55,7 @@ def _thread_limit_lines(cgroup_root: str) -> str:
     A Daytona sandbox gets 2 CPUs but reports the host's 48-96, and threaded libraries size their pools from that:
     OpenBLAS reserves ~40 MiB of address space per thread, so under the 2 GiB `ulimit -v` an `import numpy` or
     `import pandas` fails (`pthread_create failed for thread 45 of 48`) or hangs until the command deadline, which
-    ends the run at reward 0. That was 49% of the zero rewards of the GLM-5.3-Flash runs (2026-12-10)."""
+    ends the run at reward 0."""
     q = shlex.quote
     return f"""_vx_cpus=""
 if read -r _vx_q _vx_p 2>/dev/null < {q(cgroup_root + "/cpu.max")} && [ "$_vx_q" != max ]; then
@@ -262,8 +253,7 @@ class TmaxTrainingAgent(Vanillux2Agent):
         (`msg["tool_calls"][:1]`). Tmax's training keeps the generated tokens as they are and runs only the first
         call (`open_instruct/vllm_utils.py`, `tool_calls[:1]` for swerl_vanillux_sandbox), so the model sees its
         own reply. Deleting the calls also changes the reply's tokens when the history is rendered again, so
-        skycap cannot extend the earlier sample and starts a second one: GLM-5.3-Flash often calls two tools in its
-        first reply, and 86% of its trials became two training samples. Restoring the calls keeps the reply as
+        skycap cannot extend the earlier sample and starts a second one. Restoring the calls keeps the reply as
         generated, followed by the one tool result Vanillux2 produced."""
         if not self._generated_tool_calls:
             return

@@ -27,7 +27,7 @@ LOGGER="${LOGGER:-wandb}"  # change to "console" to print to stdout
 NUM_TRAIN_NODES="${NUM_TRAIN_NODES:-1}"
 NUM_GPUS_PER_TRAIN_NODE="${NUM_GPUS_PER_TRAIN_NODE:-8}"
 NUM_INFERENCE_ENGINES="${NUM_INFERENCE_ENGINES:-24}"  # 1 GPU each
-MEGATRON_TP=2  # with 1, Qwen3.5-4B at this context length runs out of memory on 80 GB GPUs
+MEGATRON_TP=2  # 1 runs out of memory on 80 GB GPUs at this context length
 
 #-----------------------
 # Sandboxes
@@ -65,8 +65,7 @@ ENGINE_INIT_KWARGS='{"max_model_len": '"$MAX_MODEL_LEN"', "hf_overrides": {"head
 TMAX_COMMIT=2c7f55e0e879cb16a21fe8cd6edbd08a976e43d3
 HARNESS=(--with "git+https://github.com/hamishivi/tmax@$TMAX_COMMIT" --with "harbor[daytona,modal]==0.14.0")
 
-# --frozen: without it, every Ray worker re-checks the lock's GitHub-hosted wheels, and GitHub starts to refuse them.
-uv run --isolated --frozen --extra megatron --extra harbor --extra skycap "${HARNESS[@]}" --env-file "$ENV_FILE" \
+uv run --isolated --extra megatron --extra harbor --extra skycap "${HARNESS[@]}" --env-file "$ENV_FILE" \
   -m examples.train_integrations.harbor_skycap.entrypoints.main_harbor_skycap \
   data.train_data="['$DATA_DIR/tmax']" \
   trainer.strategy=megatron \

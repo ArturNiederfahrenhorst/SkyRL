@@ -342,10 +342,9 @@ class HarborSkycapExp(HarborExp):
 
 
 def _raise_open_file_limit() -> None:
-    """Raise this process's soft limit on open files to its hard limit.
-
-    The trials run in this process: each holds a connection to its sandbox and one per LLM call in flight, so a few
-    hundred concurrent trials exceed the usual soft limit of 1024 and fail with `[Errno 24] Too many open files`."""
+    """Raise this process's soft limit on open files to its hard limit. The trials run in this process, each with a
+    connection to its sandbox and one per LLM call in flight, so a few hundred concurrent trials exceed the usual
+    soft limit of 1024."""
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     target = hard if hard != resource.RLIM_INFINITY else 1 << 20
     if soft >= target:

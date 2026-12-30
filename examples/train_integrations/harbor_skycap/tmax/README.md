@@ -73,6 +73,9 @@ ENV_FILE=... RUN_NAME=tmax-smoke STEPS=2 NUM_GPUS_PER_TRAIN_NODE=4 NUM_INFERENCE
 The recipe is Megatron only: Qwen3.5's 248k-token vocabulary needs `trainer.fused_lm_head_logprob`, which the FSDP
 backend rejects.
 
+If GitHub starts refusing the lock's GitHub-hosted wheels (HTTP 403) when every Ray worker runs `uv run`, add `--frozen`
+to the scripts' `uv run` lines, so uv uses `uv.lock` as it is.
+
 ## What sets the speed
 
 The sandboxes do, not the GPUs. A step trains 8 groups whose 32 samples didn't all score the same and replaces the

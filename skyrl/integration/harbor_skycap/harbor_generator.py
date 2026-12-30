@@ -64,7 +64,7 @@ MAX_NUM_RETRIES_PER_TRIAL = 2
 #: may raise as a plain ``BadRequestError``) is only a ``NonZeroAgentExitCodeError``. Its message keeps just the
 #: first 1000 characters of the agent's output, which end before the error, so the end of the agent's own log in
 #: the trial directory is searched too. Rich wraps that log, possibly inside the code. An agent that calls LiteLLM from
-#: this process (Tmax's Vanillux2) raises the ``BadRequestError`` itself, with skycap's 400 in its message.
+#: this process raises the ``BadRequestError`` itself, with skycap's 400 in its message.
 CONTEXT_LENGTH_EXCEPTIONS = {"ContextLengthExceededError", "ContextWindowExceededError"}
 #: The exceptions whose message, and agent log, may show a context-length error.
 CONTEXT_LENGTH_CARRIERS = {"NonZeroAgentExitCodeError", "BadRequestError"}
