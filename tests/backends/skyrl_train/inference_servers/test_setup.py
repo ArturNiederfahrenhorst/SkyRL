@@ -1,6 +1,7 @@
 """Tests for the deployment launcher in ``inference_servers/setup.py`` (no servers are started)."""
 
 import copy
+import inspect
 import sys
 from argparse import Namespace
 from types import SimpleNamespace
@@ -162,6 +163,28 @@ def test_each_server_actor_is_created_with_its_own_seed(
     assert cli_args.seed == seed  # the caller's args are not modified
 
 
+def test_recreate_keeps_every_constructor_argument(monkeypatch):
+    # A fault-tolerant replacement must be built like the group it replaces (same ports, seeds, ...).
+    monkeypatch.setitem(
+        sys.modules,
+        "skyrl.backends.skyrl_train.inference_servers.vllm_server_actor",
+        SimpleNamespace(VLLMServerActor=_FakeServerActorClass),
+    )
+    skipped = {"self", "server_actor_kwargs", "placement_group", "placement_group_timeout_s"}
+    kwargs = {name: object() for name in inspect.signature(ServerGroup.__init__).parameters if name not in skipped}
+    kwargs.update(
+        cli_args=Namespace(tensor_parallel_size=1, pipeline_parallel_size=1),
+        placement_group=None,
+        server_actor_cls=_FakeServerActorClass,
+        extra_actor_kwarg=object(),
+    )
+
+    replacement = ServerGroup(**kwargs).recreate(placement_group_timeout_s=5.0)
+
+    assert replacement._init_kwargs == kwargs
+    assert replacement._placement_group_timeout_s == 5.0
+
+
 def test_create_inference_servers_offsets_port_windows_from_start_port(launcher_doubles):
     ie_cfg = InferenceEngineConfig(num_engines=2, tensor_parallel_size=2, data_parallel_size=1)
     cli_args = Namespace(tensor_parallel_size=2, pipeline_parallel_size=1)
@@ -200,7 +223,9 @@ def test_build_new_inference_client_impl_launches_with_the_role_inputs(monkeypat
     )
     calls = []
 
-    def fake_create(ie_cfg_arg, cli_args, log_path, placement_group, start_port, on_servers_launched):
+    def fake_create(
+        ie_cfg_arg, cli_args, log_path, placement_group, start_port, on_servers_launched, fault_tolerant=False
+    ):
         calls.append((ie_cfg_arg, cli_args, log_path, placement_group, start_port))
         return canned
 
