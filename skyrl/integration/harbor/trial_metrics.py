@@ -114,6 +114,9 @@ def _tool_use_metrics(uses: List[ToolUse]) -> Dict[str, float]:
     """Averages per attempt with a trajectory, masked and failed ones included. Every key is a per-attempt mean
     with an ``avg`` word, so ``concatenate_generator_outputs`` averages it across generator outputs (fully async
     training, eval in several batches) instead of summing it."""
+    # TODO: concatenate_generator_outputs weights each output's mean equally, which is exact only for outputs
+    # with the same number of attempts (not with retries, a short last eval batch or dynamic sampling). Return the
+    # per-attempt values and compute these, and the *_time_* metrics, after concatenation.
     if not uses:
         return {}
     return {
