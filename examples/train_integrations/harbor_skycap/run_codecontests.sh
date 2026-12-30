@@ -18,6 +18,13 @@
 # checkpoint.
 #
 #   GENERATOR=skycap|baseline  which integration generates the rollouts (default skycap)
+#   AGENT=terminus-2|codex     the harness (default terminus-2); codex runs SkycapCodex in its sandbox,
+#                              reaching skycap through a Cloudflare quick tunnel (development scale:
+#                              override skycap.exposure.* for more); needs GENERATOR=skycap, and
+#                              defaults to STRATEGY=megatron and 2400 s per trial; trains with the
+#                              prompt-mean loss, and gives Codex codecontests_codex_instructions.md
+#                              as its AGENTS.md; on Megatron it fuses the LM head into the log-prob
+#                              computation and empties the CUDA cache, to fit 32k-token batches
 #   NUM_TASKS                  training tasks (default NUM_PROMPTS)
 #   NUM_PROMPTS, GROUP_SIZE    tasks per step and samples per task (default 32 x 8); NUM_PROMPTS is
 #                              capped at NUM_TASKS
@@ -50,9 +57,10 @@
 #                              every task runs in (default python:3.12-slim), and
 #                              RAY_SANDBOX_CPUS the CPUs each sandbox reserves (default 0.25)
 #   SANDBOX_CPUS, SANDBOX_MEMORY_MB, SANDBOX_STORAGE_MB   per sandbox (default 1, 1024, 1024), and
-#   AGENT_TIMEOUT_SEC          wall time per trajectory (default 1200). Harbor uses them for every task
-#                              in place of the task's own values; set one to null to use each task's own
-#   STRATEGY=fsdp|megatron     the training backend (default fsdp); megatron takes MEGATRON_TP,
+#   AGENT_TIMEOUT_SEC          wall time per trajectory (default 1200, 2400 for AGENT=codex). Harbor
+#                              uses them for every task in place of the task's own values; set one to
+#                              null to use each task's own
+#   STRATEGY=fsdp|megatron     the training backend (default fsdp, megatron for AGENT=codex); megatron takes MEGATRON_TP,
 #                              MEGATRON_PP, MEGATRON_EP (default 1; e.g. 8 for an MoE such as
 #                              Qwen3-30B-A3B on 8 GPUs) and MEGATRON_ETP, and OPTIMIZER_OFFLOAD=1
 #                              (the default) keeps the optimizer state on the CPU, which an MoE on
@@ -82,7 +90,6 @@ SANDBOX="${SANDBOX:-daytona}"
 SANDBOX_CPUS="${SANDBOX_CPUS:-1}"
 SANDBOX_MEMORY_MB="${SANDBOX_MEMORY_MB:-1024}"
 SANDBOX_STORAGE_MB="${SANDBOX_STORAGE_MB:-1024}"
-AGENT_TIMEOUT_SEC="${AGENT_TIMEOUT_SEC:-1200}"
 DAYTONA_KEY_FILE="${DAYTONA_KEY_FILE:-$HOME/default/daytona.key}"
 MODAL_KEY_FILE="${MODAL_KEY_FILE:-$HOME/default/model_key.key}"
 # terminus-2 runs tmux in the sandbox and apt-installs it if the image lacks it, which needs network.
@@ -90,6 +97,12 @@ RAY_SANDBOX_IMAGE="${RAY_SANDBOX_IMAGE:-python:3.12-slim}"
 RAY_SANDBOX_CPUS="${RAY_SANDBOX_CPUS:-0.25}"
 WANDB_KEY_FILE="${WANDB_KEY_FILE:-$HOME/default/wandb_key.key}"
 GENERATOR="${GENERATOR:-skycap}"
+AGENT="${AGENT:-terminus-2}"
+# Codex's slowest trials on CodeContests run past 1200 s (up to ~1750 s with Qwen3-8B).
+if [[ "$AGENT" == codex ]]; then
+  AGENT_TIMEOUT_SEC="${AGENT_TIMEOUT_SEC:-2400}"
+fi
+AGENT_TIMEOUT_SEC="${AGENT_TIMEOUT_SEC:-1200}"
 MODEL="${MODEL:-Qwen/Qwen3-8B}"
 SERVED_MODEL_NAME="${SERVED_MODEL_NAME:-$(basename "$MODEL")}"
 # Keeps thinking in history, so a multi-turn rollout stays append-only (the sibling recipe's choice).
@@ -117,6 +130,10 @@ SKYCAP_SERVERS="${SKYCAP_SERVERS:-2}"
 # large model colocated with Megatron needs less than the recipe's 0.8 (0.6 for Qwen3-30B-A3B).
 GPU_MEMORY_UTILIZATION="${GPU_MEMORY_UTILIZATION:-0.8}"
 DATASET="${DATASET:-open-thoughts/CodeContests}"
+# Codex runs are validated on Megatron.
+if [[ "$AGENT" == codex ]]; then
+  STRATEGY="${STRATEGY:-megatron}"
+fi
 STRATEGY="${STRATEGY:-fsdp}"
 MEGATRON_TP="${MEGATRON_TP:-1}"
 MEGATRON_PP="${MEGATRON_PP:-1}"
@@ -143,7 +160,7 @@ case "$GENERATOR" in
     EXTRAS=(--extra harbor --extra skycap)
     # Each row is already a complete path; merging could fuse two paths. Thinking stays in
     # history the way it does for the baseline because skycap answers with raw content
-    # (skycap.use_raw_content, on by default): see SkycapConfig.
+    # (skycap.use_raw_content, on by default; Codex's Responses calls get parsed replies): see SkycapConfig.
     ARM_ARGS=(
       skycap.record_dir="$RUN_DIR/skycap"
       skycap.num_servers="$SKYCAP_SERVERS"
@@ -161,6 +178,28 @@ case "$GENERATOR" in
     exit 1
     ;;
 esac
+case "$AGENT" in
+  terminus-2) ;;
+  codex)
+    [[ "$GENERATOR" == skycap ]] || { echo "AGENT=codex needs GENERATOR=skycap" >&2; exit 1; }
+    ARM_ARGS+=(
+      harbor_trial_config.agent.name=null
+      harbor_trial_config.agent.import_path=skyrl.integration.harbor_skycap.codex:SkycapCodex
+      harbor_trial_config.agent.kwargs.context_window="$MAX_MODEL_LEN"
+      # How to write a new file with apply_patch, to test the solution and to act through tools: the
+      # most common ways Codex's trials fail on CodeContests.
+      harbor_trial_config.agent.kwargs.agents_md="$REPO/examples/train_integrations/harbor_skycap/codecontests_codex_instructions.md"
+      # Each task weighs the same in the loss. With token_mean a task whose trials loop for a hundred
+      # turns takes most of the update.
+      trainer.algorithm.loss_reduction=prompt_mean
+      skycap.exposure.type=cloudflare
+    )
+    ;;
+  *)
+    echo "AGENT must be terminus-2 or codex, got $AGENT" >&2
+    exit 1
+    ;;
+esac
 case "$STRATEGY" in
   fsdp) STRATEGY_ARGS=() ;;
   megatron)
@@ -173,6 +212,15 @@ case "$STRATEGY" in
       trainer.policy.megatron_config.transformer_config_kwargs.recompute_method=uniform
       trainer.policy.megatron_config.transformer_config_kwargs.recompute_num_layers=1
     )
+    if [[ "$AGENT" == codex ]]; then
+      # Codex's step-wise batches (around 100 rows of 32k tokens per step) ran out of GPU memory at
+      # step 1 on Qwen3-8B and 2 H100s without these: the fused LM head never materializes the full
+      # logits, and emptying the CUDA cache before the optimizer step returns fragmented memory.
+      STRATEGY_ARGS+=(
+        trainer.fused_lm_head_logprob=true
+        trainer.policy.megatron_config.empty_cuda_cache=true
+      )
+    fi
     if [[ "$OPTIMIZER_OFFLOAD" == 1 ]]; then
       STRATEGY_ARGS+=(
         trainer.policy.megatron_config.optimizer_config_kwargs.optimizer_cpu_offload=true

@@ -86,6 +86,10 @@ class SkycapConfig:
     """CPUs reserved per server, for rendering and HTTP."""
     placement_strategy: str = "SPREAD"
     """Ray placement-group strategy for the servers: SPREAD (default, for availability), STRICT_SPREAD, PACK."""
+    tokenizer: Optional[str] = None
+    """The Hugging Face model name the servers render prompts with. Defaults to ``trainer.policy.model.path``.
+    Set it when that is a local directory (e.g. a merged export to resume from): ``renderers`` picks the
+    renderer by exact model name, and a path falls back to its default renderer."""
     record_dir: Optional[str] = None
     """Where ended trajectories are written. Defaults to ``{trainer.export_path}/skycap``; each server writes
     on its own node, so point it at a shared filesystem to have one directory for the run."""
@@ -109,7 +113,9 @@ class SkycapConfig:
     SkyRL's vLLM does (it runs no reasoning parser). For a harness that replays ``content`` alone, as
     Terminus-2 does by default: with parsed replies its replayed turns would lose their reasoning, edit
     history and fork the graph. ``false`` answers with parsed replies (``reasoning_content``,
-    ``tool_calls``), for a harness that sends those fields back with each turn."""
+    ``tool_calls``), for a harness that sends those fields back with each turn. Chat Completions calls
+    only: Responses calls (Codex's) always get parsed replies, since that API carries reasoning as items
+    of its own."""
     train_paths: str = "all"
     """Which captured paths train (skycap's path rule). ``all``: every root-to-leaf path of a rollout's graph,
     each sampled message trained once, so a reply the harness discarded and asked again for trains with the
@@ -174,7 +180,7 @@ def start_skycap(cfg: Any, engine_url: str) -> SkycapServers:
     load_rule(train_paths)
     settings = {
         "upstream_url": engine_url,
-        "tokenizer": cfg.trainer.policy.model.path,
+        "tokenizer": cfg.skycap.tokenizer or cfg.trainer.policy.model.path,
         "renderer_pool_size": cfg.skycap.renderer_pool_size,
         # Not the served name when LoRA adapters are synced: under that name the engine answers with the
         # base model, and no update would ever reach the rollouts.

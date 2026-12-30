@@ -208,6 +208,59 @@ scored the same and keeps sampling until a batch is full.
 - **The W&B record index** lists in each step the groups that step trained or
   dropped, whichever step generated them.
 
+## Codex
+
+Harbor's `codex` agent runs Codex with its defaults, which skycap can't serve
+(the WebSocket transport, tools that aren't functions, unmarked retries), so the
+generator refuses it.
+[`SkycapCodex`](../../../skyrl/integration/harbor_skycap/codex.py) runs Codex
+through a provider of its own at the trajectory's URL: function tools only, no
+retries, no WebSocket.
+skycap answers its Responses calls with parsed replies whatever
+`skycap.use_raw_content` says, since that API carries reasoning as items of its
+own. Codex calls the model from its sandbox, so it needs an exposure (above).
+Select it by import path, with the name cleared, since Harbor runs a known agent
+name before an import path:
+
+```bash
+  harbor_trial_config.agent.name=null \
+  harbor_trial_config.agent.import_path=skyrl.integration.harbor_skycap.codex:SkycapCodex \
+  harbor_trial_config.agent.kwargs.context_window=<the engine's max_model_len> \
+  skycap.exposure.type=cloudflare
+```
+
+`SkycapCodex` installs the Codex release its settings were validated with
+(`CODEX_VERSION`); `harbor_trial_config.agent.kwargs.version` names another.
+Codex's config keys aren't a stable API, so check a new release before bumping it.
+
+Codex has no metadata for open-weight models, and without it Codex leaves out
+its `apply_patch` tool while its instructions still tell the model to use it.
+`SkycapCodex` gives each trial's Codex a model catalog entry for the served
+model: Codex's fallback metadata with `apply_patch` on, carrying the release's
+own instructions (`prompt.md`). The driver fetches them from
+`raw.githubusercontent.com` once per process; when that fails, the trial fails.
+With the version set to `null`, Harbor installs the latest Codex and the
+instructions come from Codex's `main` branch, with a warning.
+
+Codex leaves its `update_plan` tool off by default, and leaves that tool's
+guidance out of its own instructions, but it sends a catalog's instructions
+unedited. `SkycapCodex` therefore makes the same edit before writing the entry,
+so the model gets the instructions it gets without a catalog, plus `apply_patch`.
+
+`harbor_trial_config.agent.kwargs.agents_md=<a local file>` gives Codex that
+file as its global `AGENTS.md` (in `CODEX_HOME`, outside the task's workspace),
+which Codex sends the model as a user message ahead of the task.
+`run_codecontests.sh` passes [`codecontests_codex_instructions.md`](codecontests_codex_instructions.md):
+how to create a file with `apply_patch`, to run the solution on the example,
+and to act through tool calls, the most common ways Codex's trials failed on
+CodeContests. With `AGENT=codex` it also trains with
+`trainer.algorithm.loss_reduction=prompt_mean`, so a task whose trials loop
+for a hundred turns doesn't take most of the update. On Megatron it sets
+`trainer.fused_lm_head_logprob=true` and
+`trainer.policy.megatron_config.empty_cuda_cache=true`: without them, Codex's
+batches of about 100 rows of 32k tokens ran out of GPU memory at step 1 on
+Qwen3-8B and 2 H100s.
+
 ## Sharing a sandbox provider
 
 A remote sandbox counts against the provider account's quota, which other runs
