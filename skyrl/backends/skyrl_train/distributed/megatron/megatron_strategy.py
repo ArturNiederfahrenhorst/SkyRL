@@ -28,9 +28,6 @@ from torch import distributed as dist
 from torch import optim
 from transformers import PreTrainedTokenizer
 
-from skyrl.backends.skyrl_train.distributed.hf_export import (
-    complete_export_from_base,
-)
 from skyrl.backends.skyrl_train.distributed.megatron.megatron_utils import (
     load_megatron_grads_to_gpu,
     load_megatron_model_to_gpu,
@@ -768,10 +765,6 @@ class MegatronStrategy(DistributedStrategy):
     ) -> None:
         """Save the Megatron model as a HuggingFace checkpoint through Megatron-Bridge.
 
-        The bridge writes the tensors of the Megatron model. The modules of the base checkpoint that the
-        bridge does not convert (the vision tower under ``language_model_only``) are copied from that
-        checkpoint, so the export matches the ``config.json`` saved with it.
-
         Args:
             export_dtype: Passed to ``save_hf_weights`` as ``weight_dtype``: floating-point weights are cast
                 to it and ``config.json`` records it. For a model whose HF checkpoint is quantized (FP8 /
@@ -806,11 +799,6 @@ class MegatronStrategy(DistributedStrategy):
                 save_every_n_ranks=save_every_n_ranks,
                 weight_dtype=export_dtype,
             )
-            if self.is_rank_0():
-                # A partial export lacks the modules the bridge does not convert (the vision tower
-                # under language_model_only), while config.json below describes the whole
-                # architecture. Their tensors are copied from the base checkpoint.
-                complete_export_from_base(bridge, work_dir, export_dtype)
             self.print(f"Successfully saved HF safetensors model to {output_dir}")
 
             # Only rank 0 saves the Huggingface config and tokenizer.

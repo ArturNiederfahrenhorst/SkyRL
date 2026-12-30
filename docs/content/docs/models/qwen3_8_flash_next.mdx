@@ -64,8 +64,8 @@ At 257K tokens, Megatron CP8 and vLLM logprobs differ by a mean |dlogp| of 0.031
 - **Blackwell:** the scripts default to the Triton GDN backend, since fla's TileLang GDN backward aborts on Blackwell.
 - **H100 (80 GB):** set `NCCL_NVLS_ENABLE=0` in the Ray worker environment (SkyRL doesn't forward it from your shell). NVLS buffers otherwise take ~12 GiB/GPU that vLLM needs.
 - **vLLM custom all-reduce is off.** It fails under sleep mode with TP>1 (`custom_all_reduce.cuh:164 'invalid argument'`).
-- **Loading full-FT exports:** HF exports from `trainer.hf_save_interval` leave out the PLE table, which vLLM needs.
-  Fill it in from the base checkpoint with
+- **Loading full-FT exports:** HF exports from `trainer.hf_save_interval` leave out the PLE table, vision tower and MTP head, and vLLM needs the PLE table.
+  Fill in the missing tensors from the base checkpoint with
   [`complete_export.py`](https://github.com/NovaSky-AI/SkyRL/blob/main/examples/train/qwen3_8_flash_next/complete_export.py):
 
   ```bash

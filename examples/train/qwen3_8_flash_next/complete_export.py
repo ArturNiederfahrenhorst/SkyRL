@@ -3,10 +3,10 @@
     uv run --isolated --no-project python examples/train/qwen3_8_flash_next/complete_export.py \
         <export_dir> <base_dir>
 
-``trainer.hf_save_interval`` exports what the Megatron model owns, plus the modules it does not build
-(the vision tower and the MTP head) with the base checkpoint's weights. For this model that leaves
-out the frozen PLE n-gram tables (a plain tensor, not a Megatron parameter). vLLM needs the PLE
-tables even for text, so the export does not load on its own.
+``trainer.hf_save_interval`` exports only what the Megatron model owns. For this model that leaves
+out the frozen PLE n-gram tables (a plain tensor, not a Megatron parameter), the vision tower
+(``language_model_only=true``) and the MTP head (not built with ``mtp_num_layers=0``). vLLM needs
+the PLE tables even for text, so the export does not load on its own.
 
 This copies every tensor that is in ``<base_dir>``'s index but not in the export's:
 
@@ -16,7 +16,7 @@ This copies every tensor that is in ``<base_dir>``'s index but not in the export
   ``model.safetensors.index.export_orig.json``),
 
 then checks every base tensor's name, dtype and shape against the result. Tensors are copied as
-raw safetensors bytes (no torch needed). The export's MTP head is the base's, paired with a
+raw safetensors bytes (no torch needed). The merged MTP head is the base's, paired with a
 fine-tuned trunk, so MTP speculative decoding may accept fewer tokens.
 """
 

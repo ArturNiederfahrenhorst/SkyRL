@@ -34,21 +34,6 @@ bump that moves that line fails `tests/backends/skyrl_train/distributed/test_opt
 `tests/backends/skyrl_train/gpu/gpu_ci/test_optimizer_offload_to_disk.py`. See also
 `skyrl/backends/skyrl_train/patches/megatron/README.md`.
 
-## HF export of partially bridged checkpoints
-
-`MegatronStrategy.save_hf_model` writes the Megatron model's tensors through `bridge.save_hf_weights(strict=False)`,
-then rank 0 calls `complete_export_from_base` (`skyrl/backends/skyrl_train/distributed/hf_export.py`, CPU, no
-megatron imports). It copies from the base checkpoint the tensors the export lacks in modules the bridge has no
-mapping in: the vision tower and, for the Qwen3.5 text-only bridges, the MTP head. They go into one more shard,
-`model-base-modules.safetensors`, listed in the index (into `model.safetensors` for a checkpoint without an index).
-`config.json` keeps the vision-language architecture, so vLLM and transformers build these modules. Never copied: a tensor inside a module
-the bridge maps tensors in (a mapping's HF name up to its first `*`, e.g. `model.language_model.layers.`), since the
-trainer holds the current values there. That leaves out Qwen3.8-Flash-Next's PLE table
-(`examples/train/qwen3_8_flash_next/complete_export.py` adds it). Tests:
-`tests/backends/skyrl_train/distributed/test_hf_export.py` (CPU) and
-`tests/backends/skyrl_train/gpu/gpu_ci/megatron/test_language_model_only_export.py` (export, then vLLM without
-`language_model_only`).
-
 ## Parallelism Strategies
 
 For picking TP/PP/EP/CP/SP sizes, invoke the `parallelism-strategies` skill.

@@ -153,14 +153,6 @@ In addition to checkpointing, users can optionally save the policy model in Hugg
   - **Purpose**: Dtype of the floating-point weights in the export (policy and critic); `config.json` records the same dtype
   - **Options**: `null`, `"bfloat16"`, `"float16"`, `"float32"`
 
-### Vision-language checkpoints trained text-only (Megatron)
-
-With `language_model_only=true`, the Megatron trainer builds and trains only the language model of a
-vision-language checkpoint such as Qwen3.5. The export still loads like the base checkpoint, without
-`--language-model-only` in vLLM: the modules the trainer does not build (the vision tower, and the MTP head
-for Qwen3.5) are copied from the base checkpoint into one more shard, `model-base-modules.safetensors`.
-Training does not change them.
-
 ### Distributed HuggingFace Export (Megatron)
 
 By default the Megatron-to-HuggingFace safetensors export is written entirely from rank 0. For
