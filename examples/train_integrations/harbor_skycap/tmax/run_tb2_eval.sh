@@ -22,9 +22,10 @@ TMAX_COMMIT=2c7f55e0e879cb16a21fe8cd6edbd08a976e43d3
 TOKENIZER=hamishivi/Qwen3.5-4B
 mkdir -p "$EVAL_DIR"
 
+# --language-model-only skips the vision tower, which run_tmax.sh's exports (language_model_only=true) don't hold.
 uv run --isolated --frozen --extra megatron --env-file "$ENV_FILE" vllm serve "$MODEL" \
   --served-model-name policy --tokenizer "$TOKENIZER" --port "$PORT" --data-parallel-size "$NUM_GPUS" \
-  --max-model-len 65536 --gpu-memory-utilization 0.9 \
+  --max-model-len 65536 --gpu-memory-utilization 0.9 --language-model-only \
   --enable-auto-tool-choice --tool-call-parser qwen3_xml > "$EVAL_DIR/$EVAL_NAME.vllm.log" 2>&1 &
 SERVER=$!
 trap 'kill $SERVER' EXIT
