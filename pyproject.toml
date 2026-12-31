@@ -252,6 +252,10 @@ miniswe = [
 ]
 harbor = [
     "harbor[daytona,modal]==0.14.0",
+    # The Ray sandbox environment reads the task Dockerfile's WORKDIR with
+    # Harbor's parse_dockerfile_workdir, which imports dockerfile_parse; only
+    # Harbor's e2b, islo, runloop and novita extras install it.
+    "dockerfile-parse>=2.0.1",
     # LiteLLM 1.100.0 through 1.104.x: the hosted_vllm provider removes `reasoning_content` from a replayed
     # assistant turn. A harness in SkyRL's process that replays a thinking model's parsed replies
     # (skycap.use_raw_content=false) then forks skycap's graph at every turn. Fixed in LiteLLM 1.105.0.
@@ -296,6 +300,8 @@ include-package-data = true
 "*" = ["*.patch"]
 # Compiled at runtime with nvcc and loaded with ctypes (kernels/nvfp4_quant/fused_rt.py).
 "skyrl.backends.skyrl_train.kernels.nvfp4_quant" = ["csrc/*.cu"]
+# Harbor's trial config defaults, read by skyrl/integration/harbor/config.py.
+"skyrl.integration.harbor" = ["trial_config/*.yaml"]
 
 [tool.setuptools.dynamic]
 version = {attr = "skyrl.__version__"}

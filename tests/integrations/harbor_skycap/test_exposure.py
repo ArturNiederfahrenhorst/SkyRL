@@ -9,13 +9,13 @@ import pytest
 pytest.importorskip("skycap")
 pytest.importorskip("harbor")
 
-from examples.train_integrations.harbor_skycap.entrypoints.main_harbor_skycap import (  # noqa: E402
-    HarborSkycapConfig,
-    _exposure,
-    _require_api_key,
-)
 from skycap import CaptureService  # noqa: E402
 from skycap.exposure import Exposure  # noqa: E402
+from skyrl.integration.harbor_skycap.config import (  # noqa: E402
+    HarborSkycapConfig,
+    check_exposure,
+    require_api_key,
+)
 from skyrl.integration.harbor_skycap.engine import SkyRLEngine  # noqa: E402
 from skyrl.integration.harbor_skycap.harbor_generator import (  # noqa: E402
     PLACEHOLDER_API_KEY,
@@ -71,23 +71,37 @@ def exposed(router, tmp_path):
     service.stop()
 
 
-def agent_cfg(name: str) -> dict:
+SKYCAP_CODEX = "skyrl.integration.harbor_skycap.codex:SkycapCodex"
+
+
+def agent_cfg(name: str | None, import_path: str | None = None) -> dict:
     cfg = harbor_cfg()
     cfg["agent"]["name"] = name
+    if import_path:
+        cfg["agent"]["import_path"] = import_path
     return cfg
 
 
 # -- config ------------------------------------------------------------------------
 def test_nothing_is_exposed_by_default() -> None:
     cfg = HarborSkycapConfig.from_cli_overrides([])
-    assert cfg.skycap.exposure.type == "none" and _exposure(cfg) is None
+    assert cfg.skycap.exposure.type == "none" and check_exposure(cfg) is None
+
+
+def test_limit_scoring_is_off_by_default_and_set_from_the_command_line() -> None:
+    default = HarborSkycapConfig.from_cli_overrides([]).generator
+    assert not default.train_timeouts and not default.require_submission
+    cfg = HarborSkycapConfig.from_cli_overrides(["generator.train_timeouts=true", "generator.require_submission=true"])
+    assert cfg.generator.train_timeouts and cfg.generator.require_submission
+    # The Harbor generator's own settings are still there.
+    assert cfg.generator.timeout_mask_instance_fraction == 0.25
 
 
 def test_the_exposure_is_configured_by_name_and_kwargs() -> None:
     cfg = HarborSkycapConfig.from_cli_overrides(
         ["skycap.exposure.type=external_host", "skycap.exposure.kwargs.host=203.0.113.7"]
     )
-    assert _exposure(cfg) == "external_host"
+    assert check_exposure(cfg) == "external_host"
     assert cfg.skycap.exposure.kwargs == {"host": "203.0.113.7"}
 
 
@@ -102,12 +116,12 @@ def test_the_exposure_is_configured_by_name_and_kwargs() -> None:
 )
 def test_a_bad_exposure_is_refused_before_anything_starts(overrides, match) -> None:
     with pytest.raises(ValueError, match=match):
-        _exposure(HarborSkycapConfig.from_cli_overrides(overrides))
+        check_exposure(HarborSkycapConfig.from_cli_overrides(overrides))
 
 
 def test_keys_are_required_whenever_the_servers_are_exposed() -> None:
     def required(*overrides: str) -> bool:
-        return _require_api_key(HarborSkycapConfig.from_cli_overrides(list(overrides)))
+        return require_api_key(HarborSkycapConfig.from_cli_overrides(list(overrides)))
 
     assert not required()
     assert required("skycap.exposure.type=cloudflare")
@@ -140,10 +154,10 @@ def test_installed_agents_run_in_the_sandbox_and_terminus_does_not() -> None:
 
 # -- the URL each agent gets ----------------------------------------------------------------
 @pytest.mark.asyncio
-@pytest.mark.parametrize("agent", ["mini-swe-agent", "codex"])
+@pytest.mark.parametrize("agent", [("mini-swe-agent", None), (None, SKYCAP_CODEX)], ids=["mini-swe-agent", "codex"])
 async def test_an_agent_in_the_sandbox_calls_skycap_on_its_exposed_url(agent, exposed, trials, monkeypatch) -> None:
     monkeypatch.delenv("MSWEA_API_KEY", raising=False)
-    gen = HarborSkycapGenerator(generator_cfg(), agent_cfg(agent), [exposed.url], SimpleNamespace(weight_version=7))
+    gen = HarborSkycapGenerator(generator_cfg(), agent_cfg(*agent), [exposed.url], SimpleNamespace(weight_version=7))
     try:
         out = await gen.generate(batch("linear", "summarize"), disable_tqdm=True)
     finally:

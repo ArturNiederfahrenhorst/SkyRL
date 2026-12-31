@@ -33,6 +33,7 @@ from urllib.request import url2pathname
 import litellm
 from harbor.agents.factory import AgentFactory
 from harbor.agents.installed.base import BaseInstalledAgent
+from harbor.agents.installed.codex import Codex
 from harbor.models.agent.name import AgentName
 from harbor.models.trial.config import TrialConfig
 from harbor.trial.trial import Trial
@@ -63,8 +64,11 @@ MAX_NUM_RETRIES_PER_TRIAL = 2
 #: classifies; an installed agent that exits on skycap's 400 (code ``context_length_exceeded``, which LiteLLM
 #: may raise as a plain ``BadRequestError``) is only a ``NonZeroAgentExitCodeError``. Its message keeps just the
 #: first 1000 characters of the agent's output, which end before the error, so the end of the agent's own log in
-#: the trial directory is searched too. Rich wraps that log, possibly inside the code.
+#: the trial directory is searched too. Rich wraps that log, possibly inside the code. An agent that calls LiteLLM from
+#: this process raises the ``BadRequestError`` itself, with skycap's 400 in its message.
 CONTEXT_LENGTH_EXCEPTIONS = {"ContextLengthExceededError", "ContextWindowExceededError"}
+#: The exceptions whose message, and agent log, may show a context-length error.
+CONTEXT_LENGTH_CARRIERS = {"NonZeroAgentExitCodeError", "BadRequestError"}
 CONTEXT_LENGTH_OUTPUT = re.compile(r"context\s*_length\s*_exceeded|ContextWindowExceededError")
 #: How much of the end of each agent log is searched.
 AGENT_LOG_TAIL_BYTES = 64 * 1024
@@ -75,7 +79,7 @@ def _ran_out_of_context(results: Any) -> bool:
     exception = results.exception_info.exception_type if results.exception_info else None
     if exception in CONTEXT_LENGTH_EXCEPTIONS:
         return True
-    if exception != "NonZeroAgentExitCodeError":
+    if exception not in CONTEXT_LENGTH_CARRIERS:
         return False
     if CONTEXT_LENGTH_OUTPUT.search(results.exception_info.exception_message or ""):
         return True
@@ -88,6 +92,35 @@ def _ran_out_of_context(results: Any) -> bool:
             if CONTEXT_LENGTH_OUTPUT.search(f.read().decode(errors="replace")):
                 return True
     return False
+
+
+class SubmissionNotReportedError(ValueError):
+    """``generator.require_submission`` is on, but the agent didn't say whether it submitted. Never retried."""
+
+
+def _submitted(results: Any, agent: Optional[str]) -> bool:
+    """Whether the trial's agent submitted, as it reported in its Harbor context's ``metadata["submitted"]``.
+
+    A multi-step trial keeps each step's context and error on its step result; the last step's report counts. An
+    agent that failed (Harbor still grades a non-zero exit, and any failed step of a multi-step trial) and reported
+    nothing didn't submit. One that ran cleanly and reported nothing doesn't report at all, which is a configuration
+    error.
+    """
+    steps = getattr(results, "step_results", None) or ()
+    agent_result = getattr(results, "agent_result", None)
+    if agent_result is None:
+        reports = [step.agent_result for step in steps if step.agent_result]
+        agent_result = reports[-1] if reports else None
+    submitted = (getattr(agent_result, "metadata", None) or {}).get("submitted")
+    if isinstance(submitted, bool):
+        return submitted
+    if results.exception_info is not None or any(step.exception_info is not None for step in steps):
+        return False
+    raise SubmissionNotReportedError(
+        f"generator.require_submission is on, but agent {agent!r} reported no submission (got {submitted!r}): its "
+        "run must set context.metadata = {**(context.metadata or {}), 'submitted': True or False} before it "
+        "returns. Turn generator.require_submission off for agents that don't report it."
+    )
 
 
 #: skycap authenticates nothing, but LiteLLM won't build a client without a key.
@@ -132,6 +165,8 @@ class HarborSkycapGenerator(GeneratorInterface):
             )
         self.generator_cfg = generator_cfg
         self._routed_experts = bool(getattr(generator_cfg.inference_engine, "enable_return_routed_experts", False))
+        self._train_timeouts = bool(getattr(generator_cfg, "train_timeouts", False))
+        self._require_submission = bool(getattr(generator_cfg, "require_submission", False))
         self.capture_urls = list(capture_urls)
         self.pool = CapturePool(self.capture_urls)
         self.inference_engine_client = inference_engine_client
@@ -143,6 +178,11 @@ class HarborSkycapGenerator(GeneratorInterface):
 
         self._template = deepcopy(harbor_cfg)
         agent = self._template.setdefault("agent", {})
+        if agent_class(agent) is Codex:
+            raise ValueError(
+                "harbor_trial_config.agent.name=codex can't sample through skycap: use SkycapCodex "
+                "(agent.name=null, agent.import_path=skyrl.integration.harbor_skycap.codex:SkycapCodex)."
+            )
         self._in_sandbox = runs_in_sandbox(agent)
         self._warned_unexposed = False
         if self._in_sandbox:
@@ -208,13 +248,17 @@ class HarborSkycapGenerator(GeneratorInterface):
             async with asyncio.TaskGroup() as group:
                 for index, (prompt, trajectory_id) in enumerate(zip(prompts, trajectory_ids)):
                     group.create_task(worker(index, prompt, trajectory_id))
+        except* SubmissionNotReportedError as errors:
+            raise errors.exceptions[0] from None
         finally:
             progress.close()
 
         output = compose(
             outcomes,
             overlong_filtering=self.generator_cfg.apply_overlong_filtering,
+            mask_groups=phase != "eval",
             timeout_mask_instance_fraction=self.generator_cfg.timeout_mask_instance_fraction,
+            train_timeouts=self._train_timeouts,
             top_k=self.generator_cfg.sampling_params.top_k,
             sample_support=getattr(self.generator_cfg.inference_engine, "enable_return_sample_support_set", False),
             routed_experts=self._routed_experts,
@@ -231,7 +275,8 @@ class HarborSkycapGenerator(GeneratorInterface):
         phase: str,
         attempts: TrialAttempts,
     ) -> TrialOutcome:
-        """One rollout, retried on unknown errors. Never raises: one failure must not cancel the batch.
+        """One rollout, retried on unknown errors. Raises only ``SubmissionNotReportedError``, a configuration
+        error: one failed rollout must not cancel the batch.
 
         A path rule that raises is not retried: the rule runs on what the trial captured, so another run of the
         trial would mostly pay for the sandbox and the agent again to fail the same way. The rollout is masked.
@@ -247,6 +292,9 @@ class HarborSkycapGenerator(GeneratorInterface):
                 logger.error(f"{prefix}: path rule {self.train_paths!r} failed, not retrying: {error}")
                 attempts.fail(error)
                 break
+            except SubmissionNotReportedError:
+                # A configuration error, the same for every trial: stops the run.
+                raise
             except Exception as error:  # noqa: BLE001 - retried, then masked
                 logger.warning(f"{prefix} failed: {type(error).__name__}: {error}")
                 attempts.fail(error)
@@ -290,22 +338,37 @@ class HarborSkycapGenerator(GeneratorInterface):
                 self._rate_limiter,
                 self.pool.trajectory(self._salted(meta), paths=self.train_paths) as trajectory,
             ):
-                config = self._trial_config(prompt, self._agent_url(trajectory), trajectory.api_key)
+                config = self._trial_config(
+                    prompt, self._agent_url(trajectory), trajectory.api_key, phase=phase, step=step
+                )
                 results = await (await Trial.create(TrialConfig.model_validate(config))).run()
 
-                attempts.record(results)
+                # record() reads the attempt's trajectory file, so it runs off the event loop.
+                await asyncio.to_thread(attempts.record, results)
                 exception = results.exception_info.exception_type if results.exception_info else None
+                submitted = None
                 if exception == "AgentTimeoutError":
-                    # Not retried, as the sibling does; compose masks it, alone or with its instance.
+                    # Not retried, as the sibling does. compose masks it, alone or with its instance, unless
+                    # generator.train_timeouts trains it at reward 0. Harbor ran the verifier anyway; its
+                    # verdict doesn't count, since the agent never finished.
                     reward, stop_reason = 0.0, "agent_timeout"
                 elif await asyncio.to_thread(_ran_out_of_context, results):
                     # Trains with reward 0, as the sibling does.
                     reward, stop_reason = 0.0, "context_length"
+                elif exception == "VerifierTimeoutError" and self._train_timeouts:
+                    # Harbor downloads the verifier's reward file only once its tests return, so none is left.
+                    reward, stop_reason = 0.0, "verifier_timeout"
                 elif not results.verifier_result:
                     reward, stop_reason = 0.0, "error"
                     logger.warning(f"Trajectory {trajectory_id} has no verifier result: {results.exception_info}")
                 else:
                     reward, stop_reason = float(results.verifier_result.rewards["reward"]), "complete"
+                    if self._require_submission:
+                        agent = self._template["agent"]
+                        submitted = _submitted(results, agent.get("name") or agent.get("import_path"))
+                        if not submitted:
+                            # Harbor grades every trial; one the agent never submitted is not graded.
+                            reward = 0.0
                 finished = await trajectory.finish({"reward": reward, "stop_reason": stop_reason})
         finally:
             # Every attempt that got a trajectory, including one that raised: the pool finished it.
@@ -313,13 +376,30 @@ class HarborSkycapGenerator(GeneratorInterface):
                 self.records.add(phase, trajectory_id, attempt, trajectory)
 
         if stop_reason == "agent_timeout":
-            # Masked whatever skycap captured, so a capture problem below must not turn it into a retried error.
+            # Never retried, so a capture problem must not turn it into an error. Masked unless
+            # generator.train_timeouts; trained, a capture that can't train leaves a placeholder, a 0 in its group.
+            problem = self._capture_problem(trajectory_id, finished, stop_reason) if self._train_timeouts else None
             return TrialOutcome(
                 trajectory_id=trajectory_id,
-                samples=finished.samples,
+                samples=[] if problem is not None else finished.samples,
                 stop_reason=stop_reason,
                 unbridged_calls=finished.unbridged_calls,
+                missing_routes=problem is not None and problem.missing_routes,
             )
+        problem = self._capture_problem(trajectory_id, finished, stop_reason)
+        if problem is not None:
+            return problem
+        return TrialOutcome(
+            trajectory_id=trajectory_id,
+            samples=finished.samples,
+            reward=reward,
+            stop_reason=stop_reason,
+            unbridged_calls=finished.unbridged_calls,
+            submitted=submitted,
+        )
+
+    def _capture_problem(self, trajectory_id: TrajectoryID, finished: Any, stop_reason: str) -> Optional[TrialOutcome]:
+        """The error outcome for a capture that can't train as it is, or None when it can."""
         if finished.status != "finished":
             # The trajectory failed inside skycap (e.g. an unattributable prompt): its samples may miss a turn.
             logger.warning(f"Trajectory {trajectory_id}: skycap status {finished.status!r}, not training on it")
@@ -340,13 +420,7 @@ class HarborSkycapGenerator(GeneratorInterface):
             # train those tokens on routes the rollout never took. Retried, then masked.
             logger.warning(f"Trajectory {trajectory_id}: a trained path has no routed experts")
             return TrialOutcome(trajectory_id=trajectory_id, stop_reason="error", missing_routes=True)
-        return TrialOutcome(
-            trajectory_id=trajectory_id,
-            samples=finished.samples,
-            reward=reward,
-            stop_reason=stop_reason,
-            unbridged_calls=finished.unbridged_calls,
-        )
+        return None
 
     def _agent_url(self, trajectory: Any) -> str:
         """Where the agent calls its trajectory: on the server's exposed URL when it runs in its sandbox."""
@@ -366,10 +440,19 @@ class HarborSkycapGenerator(GeneratorInterface):
         prompt: ConversationType,
         base_url: str,
         api_key: Optional[str] = None,
+        *,
+        phase: str = "train",
+        step: Optional[int] = None,
     ) -> Dict[str, Any]:
-        """The trial's Harbor config. ``api_key`` is the trajectory's own key (``skycap.require_api_key``)."""
+        """The trial's Harbor config. ``api_key`` is the trajectory's own key (``skycap.require_api_key``).
+
+        The trial's directory goes under ``<trials_dir>/<phase>/global_step_<step>/``, so a step's eval trials can
+        be read apart from its training trials.
+        """
         config = deepcopy(self._template)
         config["task"] = {"path": prompt}
+        if config.get("trials_dir"):
+            config["trials_dir"] = os.path.join(str(config["trials_dir"]), trials_subdir(phase, step))
         key = api_key or PLACEHOLDER_API_KEY
         if self._in_sandbox:
             # Installed agents read their endpoint and key from the sandbox's environment, not from agent kwargs.
@@ -389,16 +472,25 @@ class HarborSkycapGenerator(GeneratorInterface):
         return config
 
 
-def runs_in_sandbox(agent: Dict[str, Any]) -> bool:
-    """Whether Harbor's agent ``agent`` (a ``TrialConfig.agent``) is installed in the sandbox and calls the model
-    from there, as mini-swe-agent and Claude Code do, rather than from this process, as Terminus-2 does."""
+def trials_subdir(phase: str, step: Optional[int]) -> str:
+    """Where under ``trials_dir`` a trial of ``phase`` at ``step`` goes; eval-only runs have no step."""
+    return os.path.join(phase, f"global_step_{step}") if step is not None else phase
+
+
+def agent_class(agent: Dict[str, Any]) -> Optional[type]:
+    """The class Harbor runs for ``agent`` (a ``TrialConfig.agent``), or None when it names none (Harbor's default)."""
     # As Harbor picks the agent (AgentFactory.create_agent_from_config): a known name wins over an import path.
     name, import_path = agent.get("name"), agent.get("import_path")
     if name is not None and name in AgentName.values():
-        cls = AgentFactory.get_agent_class(AgentName(name))
-    elif import_path:
+        return AgentFactory.get_agent_class(AgentName(name))
+    if import_path:
         module, _, attribute = import_path.partition(":")
-        cls = getattr(importlib.import_module(module), attribute)
-    else:
-        return False
+        return getattr(importlib.import_module(module), attribute)
+    return None
+
+
+def runs_in_sandbox(agent: Dict[str, Any]) -> bool:
+    """Whether Harbor's agent ``agent`` (a ``TrialConfig.agent``) is installed in the sandbox and calls the model
+    from there, as mini-swe-agent and Claude Code do, rather than from this process, as Terminus-2 does."""
+    cls = agent_class(agent)
     return isinstance(cls, type) and issubclass(cls, BaseInstalledAgent)

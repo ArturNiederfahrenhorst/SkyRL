@@ -3,17 +3,20 @@ megatron-core's repeated MTP layer. (``"first_depth_kv"``, vLLM's draft steps, i
 ``tests/backends/skyrl_train/mtp/test_first_depth_attention.py`` and on GPU by ``test_mtp_first_depth_kv.py``.)
 
 Both models run at the same layout, so every rank compares its own shards: per-depth hidden states (CP-local,
-sequence-parallel) and MTP-layer gradients. Layouts (TP, PP, CP): 1-1-1, TP=2 with sequence parallelism, CP=2,
-PP=2 (the MTP block runs on the last stage; the other stage must capture nothing) and 2-2-2 on 8 GPUs. Inputs: packed
-(THD), packed with the router padding mask (which the layer rolls and hands back), and de-padded (not under CP, which
-needs packing). CP splits each sequence zigzag: megatron-core rejects ``attention_cp_layout="contiguous"`` for GPT.
+sequence-parallel) and MTP-layer gradients. Layouts (TP, PP, CP): 1-1-1, 2-2-1 (sequence parallelism; the MTP block
+runs on the last stage, and the other stage must capture nothing) and 2-1-2. Inputs: packed (THD), packed with the
+router padding mask (which the layer rolls and hands back), and de-padded (not under CP, which needs packing).
+CP splits each sequence zigzag: megatron-core rejects ``attention_cp_layout="contiguous"`` for GPT.
 
 Also under Megatron's selective recompute (``CheckpointWithoutOutput`` of the layernorms and the MoE activation) with
 an MoE MTP layer: the unrolled depths' checkpoint must rerun them in the graph the backward runs, and the routers must
 count each depth's tokens once, as megatron-core's repeated layer does.
 
-Run (8 GPUs; ``-k tp1-pp1-cp1`` needs 1)::
-    uv run --isolated --extra dev --extra megatron pytest -s \
+The CP layout carries ``pytest.mark.h100``: it needs TE's fused attention, which takes packed inputs only on sm90+, so
+it cannot run on the L4 (sm89) CI nodes.
+
+Run (4 GPUs; ``-k tp1-pp1-cp1`` needs 1). Without ``-m h100`` the CP layout is skipped; with it only that one runs::
+    uv run --isolated --extra dev --extra megatron pytest -s [-m h100] \
       tests/backends/skyrl_train/gpu/gpu_ci/megatron/test_mtp_train_depths.py
 """
 
@@ -47,7 +50,7 @@ from tests.backends.skyrl_train.gpu.gpu_ci.megatron.test_mtp_hard_label_loss_vs_
 )
 
 DEPTHS = 4
-LAYOUTS = ((1, 1, 1), (2, 1, 1), (1, 1, 2), (1, 2, 1), (2, 2, 2))  # (TP, PP, CP)
+LAYOUTS = ((1, 1, 1), (2, 2, 1), (2, 1, 2))  # (TP, PP, CP); the CI nodes have 4 GPUs
 INPUTS = ("packed", "packed_padding_mask", "unpacked")
 # A routed MTP layer whose layernorms and expert activation Megatron recomputes in the backward.
 SELECTIVE_RECOMPUTE = dict(
@@ -67,6 +70,12 @@ RECOMPUTE_DEPTHS = 3
 
 def _layout_id(layout) -> str:
     return "tp{}-pp{}-cp{}".format(*layout)
+
+
+# CP needs TE's fused attention on packed inputs, which the L4 CI nodes do not support (see the module docstring).
+LAYOUT_PARAMS = [
+    pytest.param(layout, id=_layout_id(layout), marks=[pytest.mark.h100] if layout[2] > 1 else []) for layout in LAYOUTS
+]
 
 
 def _model_inputs(batch, case: str):
@@ -177,7 +186,7 @@ def _unrolled_vs_repeated(
         teardown_megatron()
 
 
-@pytest.fixture(scope="module", params=LAYOUTS, ids=_layout_id)
+@pytest.fixture(scope="module", params=LAYOUT_PARAMS)
 def unrolled(request, module_scoped_ray_init_fixture):
     """``_unrolled_vs_repeated`` on every rank of one TP x PP x CP layout; one result per rank."""
     tp, pp, cp = layout = request.param

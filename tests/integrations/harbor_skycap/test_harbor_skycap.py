@@ -3,6 +3,7 @@ server in token mode, which calls a mock SkyRL router."""
 
 import asyncio
 import re
+import resource
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -17,9 +18,6 @@ import aiohttp  # noqa: E402
 import pytest_asyncio  # noqa: E402
 from aiohttp.test_utils import TestServer  # noqa: E402
 
-from examples.train_integrations.harbor.entrypoints.main_harbor import (
-    HARBOR_DEFAULT_CONFIG,  # noqa: E402
-)
 from skycap import CaptureService, Sample, record  # noqa: E402
 from skycap.graph import MessageGraph  # noqa: E402
 from skycap.paths import Row, final_path  # noqa: E402
@@ -29,6 +27,7 @@ from skyrl.backends.skyrl_train.inference_servers.generate_wire import (
     pack_sample_support,  # noqa: E402
     pack_sample_support_logprobs,  # noqa: E402
 )
+from skyrl.integration.harbor.config import HARBOR_DEFAULT_CONFIG  # noqa: E402
 from skyrl.integration.harbor.masking import (  # noqa: E402
     TIMEOUT_MASK_INSTANCE_FRACTION,
 )
@@ -459,6 +458,91 @@ async def test_a_timeout_masks_its_instance_from_the_fraction_on(
     assert len(out["rollout_sample_support"]) == len(out["response_ids"])
 
 
+def _outcome(instance: str, repetition: int, reward: float = 0.0, stop_reason: str = "complete") -> TrialOutcome:
+    sample = Sample(leaf=1, path=[0, 1], messages=[], targets=[1], input_ids=[1, 2, 3], loss_mask=[0, 1, 1])
+    return TrialOutcome(
+        trajectory_id=TrajectoryID(instance, repetition),
+        samples=[] if stop_reason == "error" else [sample],
+        reward=reward,
+        stop_reason=stop_reason,
+    )
+
+
+@pytest.mark.parametrize(
+    "mask_groups, rewards, stop_reasons, masked_instances, timeouts_alone",
+    [
+        # "a" has 1 timeout of 4, at the 0.25 share; "b" has an error: both groups are masked.
+        (True, [0.0] * 6, ["error"] * 6, 2, 0),
+        (
+            False,
+            [1.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+            ["complete", "complete", "agent_timeout", "complete", "error", "complete"],
+            0,
+            1,
+        ),
+    ],
+    ids=["training-masks-the-group", "eval-scores-each-trial"],
+)
+def test_a_failed_trial_masks_its_group_in_training_and_only_itself_in_eval(
+    mask_groups, rewards, stop_reasons, masked_instances, timeouts_alone
+) -> None:
+    outcomes = [
+        _outcome("a", 0, 1.0),
+        _outcome("a", 1, 1.0),
+        _outcome("a", 2, stop_reason="agent_timeout"),
+        _outcome("a", 3),
+        _outcome("b", 0, stop_reason="error"),
+        _outcome("b", 1, 1.0),
+    ]
+
+    out = compose(outcomes, overlong_filtering=False, mask_groups=mask_groups)
+    validate_generator_output(6, out, step_wise=True)
+    assert out["rewards"] == rewards
+    assert out["stop_reasons"] == stop_reasons
+    metrics = out["rollout_metrics"]
+    assert metrics["generate/skycap/num_masked_instances"] == masked_instances
+    assert metrics["generate/skycap/num_instance_with_timeouts_unmasked"] == timeouts_alone
+    assert metrics["generate/skycap/num_traj_masked_individually"] == timeouts_alone
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase, timeout_stop_reason", [("train", "error"), ("eval", "agent_timeout")])
+async def test_the_phase_picks_the_trials_directory_and_whether_groups_are_masked(
+    skycap, trials, generator, phase, timeout_stop_reason
+) -> None:
+    inputs = batch("timeout", "linear")
+    inputs["batch_metadata"] = SimpleNamespace(global_step=3, training_phase=phase)
+
+    out = await generator().generate(inputs, disable_tqdm=True)
+    assert all(str(config["trials_dir"]).endswith(f"trials/{phase}/global_step_3") for config in trials.configs)
+    timed_out = [i for i, t in enumerate(out["trajectory_ids"]) if t.instance_id == "timeout"]
+    assert [out["stop_reasons"][i] for i in timed_out] == [timeout_stop_reason]
+
+
+@pytest.mark.parametrize(
+    "overrides, error",
+    [
+        ([], r"\(temperature 0.0 vs 1.0\)"),
+        (["trainer.eval_interval=-1"], None),
+        (["generator.eval_sampling_params.temperature=1.0"], None),
+        (["generator.eval_sampling_params.temperature=1.0", "generator.eval_sampling_params.top_p=0.9"], "top_p 0.9"),
+    ],
+    ids=["defaults", "eval-off", "matching", "top-p-differs"],
+)
+def test_eval_must_sample_with_the_settings_skycap_applies(overrides, error) -> None:
+    from skyrl.integration.harbor_skycap.config import (
+        HarborSkycapConfig,
+        check_eval_sampling,
+    )
+
+    cfg = HarborSkycapConfig.from_cli_overrides(overrides)
+    if error is None:
+        check_eval_sampling(cfg)
+    else:
+        with pytest.raises(ValueError, match=error):
+            check_eval_sampling(cfg)
+
+
 @pytest.mark.asyncio
 async def test_a_timeout_before_the_first_model_call_is_still_a_timeout(skycap, trials, generator) -> None:
     out = await generator().generate(batch("stuck", "linear"), disable_tqdm=True)
@@ -470,13 +554,91 @@ async def test_a_timeout_before_the_first_model_call_is_still_a_timeout(skycap, 
     assert metrics["generate/skycap/num_error_trajectories"] == 0
 
 
-@pytest.mark.asyncio
-async def test_an_agent_that_exits_on_skycaps_context_length_error_is_a_context_length_trial(
-    skycap, trials, generator
-) -> None:
-    out = await generator(apply_overlong_filtering=True).generate(batch("overflow", "linear"), disable_tqdm=True)
+def rows_of(out, trajectory_id: TrajectoryID) -> list[int]:
+    return [i for i, t in enumerate(out["trajectory_ids"]) if t == trajectory_id]
 
-    overflow = out["trajectory_ids"].index(TrajectoryID("overflow", 0))
+
+# "timeout" got a model call out before it timed out; "stuck" timed out before its first, so nothing trains.
+@pytest.mark.parametrize("script, trains", [("timeout", True), ("stuck", False)])
+@pytest.mark.asyncio
+async def test_with_train_timeouts_a_timeout_scores_0_and_its_instance_trains(
+    skycap, trials, generator, script, trains
+) -> None:
+    # 1 of 2 timed out, above the default fraction: without train_timeouts the whole instance would be masked.
+    ids = [TrajectoryID("mixed", 0), TrajectoryID("mixed", 1)]
+    out = await generator(train_timeouts=True).generate(
+        {"prompts": [script, "linear"], "trajectory_ids": ids, "batch_metadata": None}, disable_tqdm=True
+    )
+    validate_generator_output(2, out, step_wise=True)
+
+    timed_out = rows_of(out, ids[0])
+    assert all(out["rewards"][i] == 0.0 and out["stop_reasons"][i] == "agent_timeout" for i in timed_out)
+    assert any(any(out["loss_masks"][i]) for i in timed_out) == trains
+    assert all(out["rewards"][i] == 1.0 and any(out["loss_masks"][i]) for i in rows_of(out, ids[1]))
+    metrics = out["rollout_metrics"]
+    assert metrics["generate/skycap/num_timeout_trajectories"] == 1
+    assert metrics["generate/skycap/num_masked_instances"] == 0
+    assert metrics["generate/skycap/num_traj_masked_individually"] == 0
+    assert metrics["generate/harbor/num_retried_attempts"] == 0
+
+
+@pytest.mark.parametrize("train_timeouts", [False, True])
+@pytest.mark.asyncio
+async def test_a_verifier_timeout_masks_its_instance_unless_timeouts_train(
+    skycap, trials, generator, train_timeouts
+) -> None:
+    out = await generator(train_timeouts=train_timeouts).generate(batch("verifier_timeout"), disable_tqdm=True)
+
+    stop_reason = "verifier_timeout" if train_timeouts else "error"
+    assert out["rewards"] == [0.0] and out["stop_reasons"] == [stop_reason]
+    assert any(out["loss_masks"][0]) == train_timeouts
+    # Retried as an error; trained at once as a timeout.
+    assert len(trials.configs) == (1 if train_timeouts else harbor_generator.MAX_NUM_RETRIES_PER_TRIAL)
+    assert out["rollout_metrics"]["generate/skycap/num_verifier_timeout_trajectories"] == int(train_timeouts)
+
+
+@pytest.mark.parametrize(
+    "script, require_submission, reward, unsubmitted",
+    [
+        ("submitted", True, 1.0, 0),
+        ("unsubmitted", True, 0.0, 1),
+        ("unsubmitted", False, 1.0, 0),
+        # The last step's report counts.
+        ("multistep_submitted", True, 1.0, 0),
+        ("multistep_unsubmitted", True, 0.0, 1),
+        # An agent that failed before reporting didn't submit; Harbor graded it anyway. A multi-step trial records
+        # the failure on its step.
+        ("crashed", True, 0.0, 1),
+        ("multistep_timed_out", True, 0.0, 1),
+    ],
+)
+@pytest.mark.asyncio
+async def test_require_submission_scores_0_a_trial_its_agent_never_submitted(
+    skycap, trials, generator, script, require_submission, reward, unsubmitted
+) -> None:
+    # The verifier passes every one of these trials.
+    out = await generator(require_submission=require_submission).generate(batch(script), disable_tqdm=True)
+
+    assert out["rewards"] == [reward] and out["stop_reasons"] == ["complete"] and any(out["loss_masks"][0])
+    assert out["rollout_metrics"]["generate/skycap/num_unsubmitted_trajectories"] == unsubmitted
+
+
+@pytest.mark.asyncio
+async def test_require_submission_stops_the_run_when_the_agent_reports_nothing(skycap, trials, generator) -> None:
+    with pytest.raises(harbor_generator.SubmissionNotReportedError, match="generator.require_submission"):
+        await generator(require_submission=True).generate(batch("linear"), disable_tqdm=True)
+    # A configuration error: not retried.
+    assert len(trials.configs) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("script", ["overflow", "overflow_in_process"], ids=["installed-agent", "in-process-agent"])
+async def test_an_agent_that_stops_on_skycaps_context_length_error_is_a_context_length_trial(
+    skycap, trials, generator, script
+) -> None:
+    out = await generator(apply_overlong_filtering=True).generate(batch(script, "linear"), disable_tqdm=True)
+
+    overflow = out["trajectory_ids"].index(TrajectoryID(script, 0))
     # Not the verifier's reward: the agent stopped, it didn't finish.
     assert out["rewards"][overflow] == 0.0 and out["stop_reasons"][overflow] == "context_length"
     assert not any(out["loss_masks"][overflow])
@@ -610,6 +772,18 @@ async def test_with_r3_a_trial_without_routes_is_retried_then_masked(generator, 
     assert out["rollout_expert_indices"] is None
 
 
+@pytest.mark.asyncio
+async def test_with_r3_a_trained_timeout_without_routes_trains_nothing_and_is_not_retried(
+    generator, router, trials
+) -> None:
+    router.routes = False
+    out = await generator(inference_engine=R3, train_timeouts=True).generate(batch("timeout"), disable_tqdm=True)
+
+    assert out["loss_masks"] == [[0]] and out["stop_reasons"] == ["agent_timeout"] and out["rewards"] == [0.0]
+    assert len(trials.configs) == 1
+    assert out["rollout_metrics"]["generate/skycap/num_missing_route_trajectories"] == 1
+
+
 def test_the_generator_refuses_configs_it_cannot_serve() -> None:
     with pytest.raises(ValueError, match="step_wise_trajectories"):
         HarborSkycapGenerator(generator_cfg(step_wise_trajectories=False), {}, ["http://x"])
@@ -629,7 +803,7 @@ def test_the_generator_refuses_configs_it_cannot_serve() -> None:
 
 
 def test_the_servers_are_started_with_a_custom_rule_and_without_a_built_in_one(monkeypatch) -> None:
-    from examples.train_integrations.harbor_skycap.entrypoints import main_harbor_skycap
+    from skyrl.train.entrypoints import main_harbor_skycap
 
     started = []
     monkeypatch.setattr(main_harbor_skycap, "start_servers", lambda settings, **_: started.append(settings))
@@ -647,8 +821,24 @@ def test_the_servers_are_started_with_a_custom_rule_and_without_a_built_in_one(m
     assert len(started) == 2
 
 
+def test_rollouts_ask_for_the_synced_adapter_not_the_base_model(monkeypatch) -> None:
+    from skyrl.train.entrypoints import main_harbor_skycap
+
+    started = []
+    monkeypatch.setattr(main_harbor_skycap, "start_servers", lambda settings, **_: started.append(settings))
+    cfg = main_harbor_skycap.HarborSkycapConfig()
+    cfg.trainer.algorithm.max_seq_len = 1024
+    cfg.trainer.strategy = "megatron"
+    cfg.generator.inference_engine.served_model_name = "policy"
+    for rank, merged in ((0, False), (32, True), (32, False)):
+        cfg.trainer.policy.model.lora.rank = rank
+        cfg.trainer.policy.megatron_config.lora_config.merge_lora = merged
+        main_harbor_skycap.start_skycap(cfg, "http://router")
+    assert [settings["model"] for settings in started] == ["policy", "policy", "skyrl-lora"]
+
+
 def test_the_servers_render_with_the_generators_chat_template_kwargs(monkeypatch) -> None:
-    from examples.train_integrations.harbor_skycap.entrypoints import main_harbor_skycap
+    from skyrl.train.entrypoints import main_harbor_skycap
 
     started = []
     monkeypatch.setattr(main_harbor_skycap, "start_servers", lambda settings, **_: started.append(settings))
@@ -662,8 +852,8 @@ def test_the_servers_render_with_the_generators_chat_template_kwargs(monkeypatch
 
 @pytest.mark.parametrize("fully_async", [False, True], ids=["sync", "fully async"])
 def test_the_flag_picks_the_trainer_and_both_keep_skycaps_wiring(monkeypatch, fully_async) -> None:
-    from examples.train_integrations.harbor_skycap.entrypoints import main_harbor_skycap
     from skyrl.integration.harbor_skycap.record_index import SkycapRecordIndex
+    from skyrl.train.entrypoints import main_harbor_skycap
 
     class Trainer:
         def __init__(self, **kwargs) -> None:
@@ -698,7 +888,7 @@ def test_the_flag_picks_the_trainer_and_both_keep_skycaps_wiring(monkeypatch, fu
 
 
 def test_fully_async_refuses_images_a_failed_group_cannot_carry(monkeypatch) -> None:
-    from examples.train_integrations.harbor_skycap.entrypoints import main_harbor_skycap
+    from skyrl.train.entrypoints import main_harbor_skycap
 
     monkeypatch.setattr(main_harbor_skycap, "FullyAsyncRayPPOTrainer", lambda **kwargs: pytest.fail("built"))
     cfg = main_harbor_skycap.HarborSkycapConfig()
@@ -710,6 +900,39 @@ def test_fully_async_refuses_images_a_failed_group_cannot_carry(monkeypatch) -> 
 
     with pytest.raises(ValueError, match=r"doesn't support skycap\.include_images yet"):
         exp.get_trainer(cfg, None, None, None, None, None, SimpleNamespace(), None)
+
+
+@pytest.mark.parametrize(
+    "soft, hard, raised_to",
+    [(1024, 524288, 524288), (524288, 524288, None), (1024, resource.RLIM_INFINITY, 1 << 20)],
+    ids=["below-hard", "at-hard", "unlimited-hard"],
+)
+def test_the_driver_raises_its_open_file_limit_for_the_trials(monkeypatch, soft, hard, raised_to) -> None:
+    from skyrl.train.entrypoints import main_harbor_skycap
+
+    calls = []
+    monkeypatch.setattr(resource, "getrlimit", lambda _: (soft, hard))
+    monkeypatch.setattr(resource, "setrlimit", lambda _, limits: calls.append(limits))
+    main_harbor_skycap._raise_open_file_limit()
+    assert calls == ([] if raised_to is None else [(raised_to, hard)])
+
+
+@pytest.mark.parametrize(
+    "tokenizer, rendered_with",
+    [(None, "/exports/step-16"), ("Qwen/Qwen3-8B", "Qwen/Qwen3-8B")],
+    ids=["the policy path by default", "skycap.tokenizer when set"],
+)
+def test_the_servers_render_with_skycap_tokenizer_over_the_policy_path(monkeypatch, tokenizer, rendered_with) -> None:
+    from skyrl.train.entrypoints import main_harbor_skycap
+
+    started = []
+    monkeypatch.setattr(main_harbor_skycap, "start_servers", lambda settings, **_: started.append(settings))
+    cfg = main_harbor_skycap.HarborSkycapConfig()
+    cfg.trainer.algorithm.max_seq_len = 1024
+    cfg.trainer.policy.model.path = "/exports/step-16"
+    cfg.skycap.tokenizer = tokenizer
+    main_harbor_skycap.start_skycap(cfg, "http://router")
+    assert [settings["tokenizer"] for settings in started] == [rendered_with]
 
 
 def test_the_engine_rejects_support_that_does_not_cover_the_completion() -> None:

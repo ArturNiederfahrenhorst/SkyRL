@@ -252,6 +252,83 @@ def test_bake_refuses_any_unloaded_module_of_a_drafter_that_shares_nothing():
         engine._bake(init_info)
 
 
+class _DraftWithMla(_Draft):
+    """A drafter whose MTP layer holds absorbed MLA with its own rotary embedding (GLM-5.3-Flash): the layer is
+    wholly the drafter's, and after loading it owns W_UV, which no checkpoint name loads."""
+
+    def __init__(self, target):
+        super().__init__(target)
+        self.layers["2"].self_attn = _MlaAttention(torch.nn.Identity())
+
+
+def test_bake_accepts_a_drafter_attention_layer_whose_only_own_params_are_derived():
+    """The check sees the layer in model format, recorded before the boot-time derive, so W_UV is not there to
+    flag; the finalize derives it from the synced kv_b_proj. The restore puts it back."""
+    names = {**TARGET_NAMES, **DRAFT_NAMES, "layers.2.self_attn.kv_b_proj.weight": [4, 4]}
+    engine, _, draft, init_info = _engine(names, draft_cls=_DraftWithMla)  # records the reload metadata
+    attn = draft.layers["2"].self_attn
+    attn.process_weights_after_loading(torch.float32)  # the boot-time derive registers W_UV as a param
+    w_uv = attn.W_UV
+    assert attn in set(engine._draft.unshared.modules())
+    engine._bake(init_info)
+    assert attn.W_UV is w_uv
+
+
+class _DraftWithMlaSink(_DraftWithMla):
+    """Its MLA layer is also built with a param (an attention sink) that no checkpoint name loads."""
+
+    def __init__(self, target):
+        super().__init__(target)
+        self.layers["2"].self_attn.sink = torch.nn.Parameter(torch.zeros(4), requires_grad=False)
+
+
+def test_bake_refuses_a_drafter_attention_layer_param_no_name_loads():
+    """The model format holds every param the layer is built with, so one no name loads still fails the bake,
+    after the restore."""
+    names = {**TARGET_NAMES, **DRAFT_NAMES, "layers.2.self_attn.kv_b_proj.weight": [4, 4]}
+    engine, target, draft, init_info = _engine(names, draft_cls=_DraftWithMlaSink)
+    attn = draft.layers["2"].self_attn
+    attn.process_weights_after_loading(torch.float32)
+    with pytest.raises(RuntimeError, match=r"drafter's \['layers.2.self_attn'\]"):
+        engine._bake(init_info)
+    assert not any(p.is_meta for p in [*target.parameters(), *draft.parameters()])
+    assert "W_UV" in dict(attn.named_parameters())
+
+
+class _DraftWithMoe(_Draft):
+    """A drafter with vLLM's MoE layer, reduced: the gate, the router and the experts hold one bias param. The dry
+    run records its copy on the experts, the last of them it walks, so the router has none."""
+
+    def __init__(self, target):
+        super().__init__(target)
+        layer = self.layers["2"]
+        layer.gate = torch.nn.Linear(4, 4, bias=False)
+        layer.router = torch.nn.Module()
+        layer.experts = torch.nn.Linear(4, 4, bias=False)
+        bias = torch.nn.Parameter(torch.zeros(4), requires_grad=False)
+        for module in (layer.gate, layer.router, layer.experts):
+            module.e_score_correction_bias = bias
+
+
+MOE_WEIGHTS = {"layers.2.gate.weight": [4, 4], "layers.2.experts.weight": [4, 4]}
+MOE_BIAS = {"layers.2.gate.e_score_correction_bias": [4]}
+
+
+def test_bake_accepts_a_drafter_router_whose_bias_loads_through_the_gate():
+    names = {**TARGET_NAMES, **DRAFT_NAMES, **MOE_WEIGHTS, **MOE_BIAS}
+    engine, _, draft, init_info = _engine(names, draft_cls=_DraftWithMoe)
+    engine._bake(init_info)
+    layer = draft.layers["2"]
+    assert layer.router.e_score_correction_bias is layer.gate.e_score_correction_bias
+
+
+def test_bake_refuses_a_drafter_router_whose_bias_no_name_loads():
+    """The gate and the experts load their weights, which must not count for the bias they share with the router."""
+    engine, _, _, init_info = _engine({**TARGET_NAMES, **DRAFT_NAMES, **MOE_WEIGHTS}, draft_cls=_DraftWithMoe)
+    with pytest.raises(RuntimeError, match=r"drafter's \['layers.2.router'\]"):
+        engine._bake(init_info)
+
+
 def test_bake_accepts_a_drafter_module_with_only_kv_cache_scales():
     engine, _, _, init_info = _engine({**TARGET_NAMES, **DRAFT_NAMES}, draft_cls=_DraftWithKvScales)
     engine._bake(init_info)

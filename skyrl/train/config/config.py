@@ -575,13 +575,15 @@ class MTPLossType(StrEnum):
     draft head's next-token prediction; they differ in the target.
 
     ``DISTRIBUTION``: the policy's own detached next-token distribution at each position (soft labels,
-    distillation), untempered; ``mtp_kl_loss`` logs its KL part. It runs with CP (the teacher is rolled across the
-    CP ranks), PP and the fused LM head with a Triton backend (whose kernel takes the policy's hidden states as a
-    soft target).
+    distillation), untempered; ``mtp_kl_loss`` logs its KL part. It scores the hard-label loss's positions: by
+    default those whose target is a generated token, else every real position whose target is a real token
+    (``trainer.mtp.train_on_generations_only``). It runs with CP (the teacher is rolled across the CP ranks), PP
+    and the fused LM head with a Triton backend (whose kernel takes the policy's hidden states as a soft target).
 
     ``HARD_LABEL``: the token the policy actually generated at that position (one hard label per generated token,
-    the heads' pretraining objective), a sample from the same sampler that verifies the drafts. It is scored
-    through the detached output layer on the policy's packed / CP-aware / fused-LM-head log-prob path, so it also
+    the heads' pretraining objective), a sample from the same sampler that verifies the drafts; on the prompt too
+    (``trainer.mtp.train_on_generations_only=false``), the prompt's real token there. It is scored through the
+    detached output layer on the policy's packed / CP-aware / fused-LM-head log-prob path, so it also
     runs with CP, PP and the fused LM head (on a GPTModel and on a HybridModel).
 
     Both are a token mean over the whole mini-batch (see ``MegatronConfig.mtp_loss_weight``). For now both train
@@ -893,6 +895,9 @@ class MegatronConfig(BaseConfig):
     mtp_loss_type: str = MTPLossType.HARD_LABEL.value
     """Draft loss for the MTP heads, set from ``trainer.mtp.loss_type``; see ``MTPLossType``. ``"distribution"``
     with ``trainer.mtp.enabled=false`` is rejected by ``validate_cfg``, as it is on ``trainer.mtp.loss_type``."""
+    mtp_train_on_generations_only: bool = True
+    """Set from ``trainer.mtp.train_on_generations_only``: both draft losses train only the positions whose target is
+    a generated token."""
     async_dist_ckpt_save: bool = False
     """Write the torch_dist checkpoint from a background process so training resumes
     immediately; the pending write is finalized at the next checkpoint and at shutdown.
@@ -1502,6 +1507,40 @@ class FullyAsyncConfig(BaseConfig):
 
 
 @dataclass
+class FaultToleranceConfig(BaseConfig):
+    """Fault tolerance for inference server failures (non-colocated only)."""
+
+    enabled: bool = False
+    """Enable fault tolerance features."""
+    enable_inference_ft: bool = False
+    """Monitor inference server groups, replace unhealthy ones and keep training going."""
+    timeout_to_restore_servers_in_s: float = 1800.0
+    """Timeout for one attempt at bringing a replacement server group up.
+
+    A timed-out attempt counts as a failure and is retried."""
+    max_failures_to_handle: int = 3
+    """Server group failures (including failed restore attempts) to handle before failing the run."""
+    server_poll_interval_s: float = 10.0
+    """Seconds between health polls of every inference server."""
+    health_generate_timeout_s: float = 20.0
+    """Seconds vLLM waits for each engine rank before answering ``probe_timeout``.
+
+    Sent as ``/health_generate``'s ``timeout_s``."""
+    health_check_timeout_s: float = 45.0
+    """HTTP timeout for one ``/health_generate`` probe. Must exceed ``health_generate_timeout_s``."""
+    unhealthy_threshold: int = 2
+    """Consecutive probe timeouts before a server group is replaced.
+
+    Counts our own HTTP timeouts and vLLM's ``probe_timeout`` outside a weight sync. Conclusive failures (engine
+    dead, probe failed, connection refused) replace the group on the first poll."""
+    server_error_retry_window_s: float = 600.0
+    """Seconds a request keeps retrying 5xx responses and connection errors after its first failure.
+
+    Must cover detection and deregistration of a failed group, about
+    ``unhealthy_threshold * (server_poll_interval_s + health_generate_timeout_s)`` for a hang."""
+
+
+@dataclass
 class SamplingParams(BaseConfig):
     """Sampling parameters passed to the inference engine during generation."""
 
@@ -1930,6 +1969,13 @@ class MTPConfig(BaseConfig):
     loss_type: str = MTPLossType.HARD_LABEL.value
     """Draft loss for the MTP heads: ``"distribution"`` or ``"hard_label"``; see ``MTPLossType``. ``"distribution"``
     needs ``enabled=True``; with MTP off it is rejected when the config is built and by ``validate_cfg``."""
+    train_on_generations_only: bool = True
+    """Train the draft heads only at positions whose target is a generated (loss-mask) token, the tokens speculative
+    decoding drafts. Both losses train the same positions: depth ``d``'s position ``t`` when ``t`` and its target
+    ``t + d + 2`` are real tokens of the same row (packed sub-sequence) and, with ``true``, the target is a generated
+    token. ``false`` also trains on the prompt, every such position: the ``"hard_label"`` loss is then cross-entropy on
+    the prompt's real next tokens too, as in LM pretraining, and the ``"distribution"`` loss distills the policy's
+    distribution there."""
     lr: Optional[float] = None
     """Peak learning rate of the MTP heads, in their own Megatron optimizer parameter group; ``None`` uses the
     policy's ``optimizer_config.lr``. The group follows the policy's schedule, with ``min_lr`` at the policy's
@@ -2003,6 +2049,7 @@ class TrainerConfig(BaseConfig):
     algorithm: AlgorithmConfig = field(default_factory=AlgorithmConfig)
     mtp: MTPConfig = field(default_factory=MTPConfig)
     fully_async: FullyAsyncConfig = field(default_factory=FullyAsyncConfig)
+    fault_tolerance: FaultToleranceConfig = field(default_factory=FaultToleranceConfig)
     gradient_checkpointing: bool = True
     """Use gradient checkpointing (activation recomputation) to trade compute for memory."""
     gradient_checkpointing_use_reentrant: bool = False

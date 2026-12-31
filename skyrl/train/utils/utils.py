@@ -382,6 +382,7 @@ def _apply_mtp_config(cfg: SkyRLTrainConfig):
     # model's HF config; MegatronWorker fails loud if it resolves to zero while MTP is enabled).
     mcfg.mtp_loss_weight = mtp.loss_weight
     mcfg.mtp_loss_type = mtp.loss_type
+    mcfg.mtp_train_on_generations_only = mtp.train_on_generations_only
     # The hard-label loss has no teacher distribution for mtp_loss_topk to truncate.
     if mtp.loss_type == MTPLossType.HARD_LABEL and mcfg.mtp_loss_topk is not None:
         raise ValueError(
@@ -1257,10 +1258,12 @@ def prepare_runtime_environment(cfg: SkyRLTrainConfig) -> dict[str, str]:
         # useful when tp > 1 (and thus megatron sequence_parallel is enabled)
         # see: https://github.com/NVIDIA/Megatron-LM/issues/533#issuecomment-1760193239
         env_vars["CUDA_DEVICE_MAX_CONNECTIONS"] = "1"
-        # Propagate fla's GDN backend choice to Ray workers. Default 1 keeps fla's
-        # TileLang default (works on Hopper); export FLA_TILELANG=0 on Blackwell (B200),
-        # where the TileLang packed backward aborts, to fall back to the Triton kernels.
-        env_vars["FLA_TILELANG"] = os.environ.get("FLA_TILELANG", "1")
+        # fla runs the GatedDeltaNet backward (Qwen-3.5/3.6) on TileLang or Triton kernels. With FLA_TILELANG unset,
+        # it chooses in each worker from that worker's GPU: TileLang on Hopper, Triton elsewhere. 0 turns every fla
+        # TileLang backend off; any other value turns them all on, and the TileLang packed backward aborts on
+        # Blackwell (B200). Forward the variable only when it is set on the driver, so that an unset one stays unset.
+        if "FLA_TILELANG" in os.environ:
+            env_vars["FLA_TILELANG"] = os.environ["FLA_TILELANG"]
         if cfg.trainer.flash_attn:
             # disable fused attention for megatron with flash_attn
             # (otherwise flash_attn choice is overridden in TransformerEngine for Hopper+ devices)
@@ -1382,6 +1385,8 @@ def prepare_runtime_environment(cfg: SkyRLTrainConfig) -> dict[str, str]:
     # driver-only `UV_PROJECT_ENVIRONMENT` (e.g. from a local `.env`) would otherwise be lost and the
     # worker's `uv run` would fall back to the empty project `.venv` (-> `No module named 'megatron'`).
     for var_name in (
+        # The W&B team: without it a worker logs to the API key's default entity.
+        "WANDB_ENTITY",
         "UV_PROJECT_ENVIRONMENT",
         "UV_CACHE_DIR",
         "UV_LINK_MODE",
