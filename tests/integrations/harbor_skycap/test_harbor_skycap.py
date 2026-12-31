@@ -159,13 +159,13 @@ def harbor_cfg() -> dict:
         return yaml.safe_load(f)
 
 
-def batch(*scripts: str, repetitions: int = 1, phase: str = "train") -> dict:
+def batch(*scripts: str, repetitions: int = 1) -> dict:
     prompts, ids = [], []
     for script in scripts:
         for repetition in range(repetitions):
             prompts.append(script)
             ids.append(TrajectoryID(instance_id=script, repetition_id=repetition))
-    metadata = SimpleNamespace(global_step=3, training_phase=phase)
+    metadata = SimpleNamespace(global_step=3, training_phase="train")
     return {"prompts": prompts, "trajectory_ids": ids, "batch_metadata": metadata}
 
 
